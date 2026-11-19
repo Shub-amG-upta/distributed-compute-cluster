@@ -1,0 +1,35 @@
+# program binaries (repo root only)
+/scheduler
+/worker
+/client
+
+# objects and debug bundles
+*.o
+*.dSYM/
+
+# built test programs and unit test binaries (keep the .c sources and .h)
+tests/bin/
+tests/unit/test_*
+!tests/unit/test_*.c
+!tests/unit/*.h
+
+# tools built from tools/*.c
+tools/*
+!tools/*.c
+!tools/*.h
+
+# golden files ARE committed (tests/golden/*.bin) — do not ignore them
+
+# python
+__pycache__/
+*.pyc
+
+# worker caches created while testing
+cache/
+
+# editors / OS
+.DS_Store
+*.swp
+.vscode/
+.idea/
+docs/
