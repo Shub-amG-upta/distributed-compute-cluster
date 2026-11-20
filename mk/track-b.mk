@@ -6,3 +6,11 @@
 UNIT_TESTS += tests/unit/test_names
 tests/unit/test_names: tests/unit/test_names.c common/names.c common/names.h common/types.h tests/unit/check.h
 	$(CC) $(CFLAGS) -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
+
+TRACKB_SRC := src/scheduler/core.c src/scheduler/pass.c src/scheduler/choose.c \
+              src/scheduler/fault.c src/scheduler/control.c src/scheduler/quota.c \
+              src/scheduler/preempt.c
+
+UNIT_TESTS += tests/unit/test_core
+tests/unit/test_core: tests/unit/test_core.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
