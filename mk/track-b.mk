@@ -18,3 +18,7 @@ tests/unit/test_core: tests/unit/test_core.c $(TRACKB_SRC) tests/stubs/out_stub.
 UNIT_TESTS += tests/unit/test_pass
 tests/unit/test_pass: tests/unit/test_pass.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
+
+UNIT_TESTS += tests/unit/test_choose
+tests/unit/test_choose: tests/unit/test_choose.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
