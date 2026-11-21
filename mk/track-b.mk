@@ -14,3 +14,7 @@ TRACKB_SRC := src/scheduler/core.c src/scheduler/pass.c src/scheduler/choose.c \
 UNIT_TESTS += tests/unit/test_core
 tests/unit/test_core: tests/unit/test_core.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
+
+UNIT_TESTS += tests/unit/test_pass
+tests/unit/test_pass: tests/unit/test_pass.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
