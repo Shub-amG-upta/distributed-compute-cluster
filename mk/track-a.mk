@@ -19,3 +19,32 @@ tests/unit/test_msg: tests/unit/test_msg.c common/msg.c common/msg.h $(WIRE_DEPS
 UNIT_TESTS += tests/unit/test_log
 tests/unit/test_log: tests/unit/test_log.c common/log.c common/util.c common/log.h common/util.h tests/unit/check.h
 	$(CC) $(CFLAGS) -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
+
+# ---------------------------------------------------------------------------
+# A1 — UDP scheduler discovery (spec §2C)
+# common/discovery.c is part of common/*.c, so the scheduler, worker and client
+# pick it up automatically. Prerequisite lists use $(wildcard ...) directly so
+# they work regardless of where the root Makefile defines COMMON_SRC.
+# ---------------------------------------------------------------------------
+A1_COMMON_SRC := $(wildcard common/*.c)
+A1_COMMON_HDR := $(wildcard common/*.h)
+A1_TOOLS      := tools/discover_probe tools/discover_responder
+
+UNIT_TESTS += tests/unit/test_discovery
+
+# `make` also builds the debug tools
+all: $(A1_TOOLS)
+
+tests/unit/test_discovery: tests/unit/test_discovery.c tests/unit/check.h $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+tools/discover_probe: tools/discover_probe.c $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+tools/discover_responder: tools/discover_responder.c $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: clean-track-a-a1
+clean: clean-track-a-a1
+clean-track-a-a1:
+	rm -f $(A1_TOOLS) tests/unit/test_discovery
