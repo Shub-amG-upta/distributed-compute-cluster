@@ -13,6 +13,7 @@
  */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
@@ -609,8 +610,26 @@ static void event_loop(void)
     }
 }
 
+/* If the worker was started with fd 0, 1 or 2 closed (e.g. "./worker ... <&-"),
+ * the next open()/pipe() would get that number, and a job's dup2() onto
+ * stdin/stdout/stderr would silently replace it (C2's error pipe!). Park
+ * /dev/null on any closed standard fd first. */
+static void ensure_std_fds(void)
+{
+    for (int fd = 0; fd <= 2; fd++) {
+        if (fcntl(fd, F_GETFD) < 0 && errno == EBADF) {
+            int n = open("/dev/null", fd == 0 ? O_RDONLY : O_WRONLY);
+            if (n >= 0 && n != fd) {   /* open returns the lowest free fd, normally == fd */
+                dup2(n, fd);
+                close(n);
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
+    ensure_std_fds();
     log_set_component("WORKER");
     log_set_worker_id(-1);              /* "[WORKER]" until the scheduler gives us an id */
 
