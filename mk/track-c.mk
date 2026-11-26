@@ -31,13 +31,23 @@ tests/unit/test_cache: tests/unit/test_cache.c src/worker/cache.c src/worker/san
                        common/util.c src/worker/cache.h src/worker/sandbox.h common/types.h tests/unit/check.h
 	$(CC) $(CFLAGS) -Isrc/worker -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
 
+# C3: crash diagnosis
+UNIT_TESTS += tests/unit/test_diag
+tests/unit/test_diag: tests/unit/test_diag.c src/worker/diag.c src/worker/sandbox.c common/net.c \
+                      src/worker/diag.h src/worker/sandbox.h common/types.h tests/unit/check.h
+	$(CC) $(CFLAGS) -Isrc/worker -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
+
 # End-to-end tests (need the worker + python3, take a few seconds; not part of `make test`).
 #   make e2e-c1      registration, clamping, heartbeats, reconnect (tests/e2e/c1_register.sh)
 #   make e2e-c2      sandboxed launch through the fake scheduler   (tests/e2e/c2_launch.sh)
+#   make e2e-c3      output, deadlines, reaping, diagnoses          (tests/e2e/c3_jobs.sh)
 e2e-c1: worker
 	bash tests/e2e/c1_register.sh
 
 e2e-c2: worker progs
 	bash tests/e2e/c2_launch.sh
 
-.PHONY: e2e-c1 e2e-c2
+e2e-c3: worker progs
+	bash tests/e2e/c3_jobs.sh
+
+.PHONY: e2e-c1 e2e-c2 e2e-c3

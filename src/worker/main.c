@@ -525,6 +525,9 @@ static bool stdin_usable(void)
 static int min_timeout(int64_t now)
 {
     int64_t next = g_next_hb < g_next_tick ? g_next_hb : g_next_tick;
+    int64_t dl = monitor_next_deadline();      /* wake exactly at a job's wall-clock deadline */
+    if (dl < next)
+        next = dl;
     int64_t t = next - now;
     if (t < 0)
         t = 0;                          /* a timer is already due: don't block at all */
@@ -542,6 +545,8 @@ static void run_timers(void)
         if (g_next_hb <= now)
             g_next_hb = now + HEARTBEAT_MS;
     }
+    if (now >= monitor_next_deadline())
+        monitor_enforce_deadlines(now); /* precise timeouts, between ticks */
     if (now >= g_next_tick) {
         jobs_reap();                    /* in case SIGCHLD signals were coalesced */
         monitor_tick(now);
