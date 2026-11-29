@@ -354,7 +354,10 @@ static void dispatch(slot_t *s, uint16_t type, const uint8_t *p, uint32_t len)
         /* The first frame tells us who the peer is. */
         if (type == MSG_W_REGISTER) {
             worker_register(s, p, len);
-        } else if (type == MSG_C_HELLO) {
+        } else if (type >= MSG_C_HELLO && type <= MSG_C_CANCEL_CRON) {
+            /* Any client request makes this a client connection. Usually it is
+             * C_HELLO; anything else gets "log in first" from clients.c (A3)
+             * instead of a dropped connection. */
             s->role = ROLE_CLIENT;
             clients_on_frame(s->id, type, p, len);
         } else {

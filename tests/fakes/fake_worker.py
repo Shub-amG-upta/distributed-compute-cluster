@@ -103,9 +103,12 @@ class FakeWorker:
             return
         now = time.monotonic()
         out = make_output(jid, self.a.output_bytes)
+        # --output-bytes is spread over the run (every 0.5 s) so streaming can be
+        # tested; the default one-line hello is sent in one piece right away.
         ticks = max(1, int(round(self.a.job_seconds / OUTPUT_TICK_S)))
+        piece = len(out) if self.a.output_bytes is None else max(1, math.ceil(len(out) / ticks))
         self.jobs[jid] = {"start": now, "end": now + self.a.job_seconds, "out": out, "sent": 0,
-                          "piece": max(1, math.ceil(len(out) / ticks)), "next_out": now}
+                          "piece": piece, "next_out": now}
         self.send(ow.MSG_W_JOB_STARTED, {"job_id": jid, "pid": 40000 + jid})
         log("job %d started (%s, attempt %d, %d bytes of output over %.1f s)"
             % (jid, m["cmd"], m["attempt"], len(out), self.a.job_seconds))

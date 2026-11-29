@@ -64,3 +64,12 @@ tests/unit/test_logbuf: tests/unit/test_logbuf.c tests/unit/check.h src/schedule
 .PHONY: a2-smoke
 a2-smoke: all
 	bash tests/e2e/a2_smoke.sh
+
+# ---------------------------------------------------------------------------
+# A3 — client sessions and commands, scheduler side (spec §3, §4A queue-full)
+# render.c and the new clients.c are linked into ./scheduler by the root Makefile.
+#   bash tests/e2e/a3_sessions.sh   end-to-end test (fake worker + fake client)
+# ---------------------------------------------------------------------------
+.PHONY: a3-sessions
+a3-sessions: all
+	bash tests/e2e/a3_sessions.sh

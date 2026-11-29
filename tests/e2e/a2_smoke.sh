@@ -94,10 +94,11 @@ ow.send(s, ow.MSG_C_HELLO, {"username": "smoke"})
 t, m = ow.recv(s)
 ow.send(s, ow.MSG_C_NODES)
 t2, m2 = ow.recv(s)
-print(m["ok"], m["message"], "|", ow.type_name(t2), m2["status"], m2["text"].decode().strip())
+print(m["ok"], m["message"], "|", ow.type_name(t2), m2["status"], m2["text"].decode().splitlines()[0])
 EOF
 )
-check "C_HELLO -> S_HELLO_ACK ok ($hello)" bash -c "echo '$hello' | grep -qF '1 Logged in as smoke. | S_REPLY 1 [Client] Not implemented yet.'"
+check "C_HELLO -> S_HELLO_ACK ok, then C_NODES -> S_REPLY ($hello)" \
+    bash -c "echo '$hello' | grep -qE '^1 Logged in as smoke\. \| S_REPLY [01] '"
 check "scheduler logged the client login" grep -qF "Client 'smoke' logged in from 127.0.0.1:" "$LOG"
 
 # ---------------------------------------------------------------- garbage
