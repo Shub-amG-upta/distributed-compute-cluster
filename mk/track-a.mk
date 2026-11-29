@@ -48,3 +48,19 @@ tools/discover_responder: tools/discover_responder.c $(A1_COMMON_SRC) $(A1_COMMO
 clean: clean-track-a-a1
 clean-track-a-a1:
 	rm -f $(A1_TOOLS) tests/unit/test_discovery
+
+# ---------------------------------------------------------------------------
+# A2 — scheduler event loop and connections (spec §2A, §4A, §7)
+# The ./scheduler binary itself is built by the root Makefile (it links
+# tests/stubs/sched_stub.c until Track B's core.c is merged).
+#   bash tests/e2e/a2_smoke.sh      end-to-end smoke test (needs python3)
+# ---------------------------------------------------------------------------
+UNIT_TESTS += tests/unit/test_logbuf
+
+tests/unit/test_logbuf: tests/unit/test_logbuf.c tests/unit/check.h src/scheduler/logbuf.c \
+                        src/scheduler/logbuf.h src/scheduler/sched_api.h $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: a2-smoke
+a2-smoke: all
+	bash tests/e2e/a2_smoke.sh
