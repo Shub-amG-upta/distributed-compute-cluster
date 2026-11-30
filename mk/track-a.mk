@@ -19,3 +19,57 @@ tests/unit/test_msg: tests/unit/test_msg.c common/msg.c common/msg.h $(WIRE_DEPS
 UNIT_TESTS += tests/unit/test_log
 tests/unit/test_log: tests/unit/test_log.c common/log.c common/util.c common/log.h common/util.h tests/unit/check.h
 	$(CC) $(CFLAGS) -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
+
+# ---------------------------------------------------------------------------
+# A1 — UDP scheduler discovery (spec §2C)
+# common/discovery.c is part of common/*.c, so the scheduler, worker and client
+# pick it up automatically. Prerequisite lists use $(wildcard ...) directly so
+# they work regardless of where the root Makefile defines COMMON_SRC.
+# ---------------------------------------------------------------------------
+A1_COMMON_SRC := $(wildcard common/*.c)
+A1_COMMON_HDR := $(wildcard common/*.h)
+A1_TOOLS      := tools/discover_probe tools/discover_responder
+
+UNIT_TESTS += tests/unit/test_discovery
+
+# `make` also builds the debug tools
+all: $(A1_TOOLS)
+
+tests/unit/test_discovery: tests/unit/test_discovery.c tests/unit/check.h $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+tools/discover_probe: tools/discover_probe.c $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+tools/discover_responder: tools/discover_responder.c $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: clean-track-a-a1
+clean: clean-track-a-a1
+clean-track-a-a1:
+	rm -f $(A1_TOOLS) tests/unit/test_discovery
+
+# ---------------------------------------------------------------------------
+# A2 — scheduler event loop and connections (spec §2A, §4A, §7)
+# The ./scheduler binary itself is built by the root Makefile (it links
+# tests/stubs/sched_stub.c until Track B's core.c is merged).
+#   bash tests/e2e/a2_smoke.sh      end-to-end smoke test (needs python3)
+# ---------------------------------------------------------------------------
+UNIT_TESTS += tests/unit/test_logbuf
+
+tests/unit/test_logbuf: tests/unit/test_logbuf.c tests/unit/check.h src/scheduler/logbuf.c \
+                        src/scheduler/logbuf.h src/scheduler/sched_api.h $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: a2-smoke
+a2-smoke: all
+	bash tests/e2e/a2_smoke.sh
+
+# ---------------------------------------------------------------------------
+# A3 — client sessions and commands, scheduler side (spec §3, §4A queue-full)
+# render.c and the new clients.c are linked into ./scheduler by the root Makefile.
+#   bash tests/e2e/a3_sessions.sh   end-to-end test (fake worker + fake client)
+# ---------------------------------------------------------------------------
+.PHONY: a3-sessions
+a3-sessions: all
+	bash tests/e2e/a3_sessions.sh
