@@ -30,3 +30,7 @@ tests/unit/test_fault: tests/unit/test_fault.c $(TRACKB_SRC) tests/stubs/out_stu
 UNIT_TESTS += tests/unit/test_control
 tests/unit/test_control: tests/unit/test_control.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
+
+UNIT_TESTS += tests/unit/test_quota
+tests/unit/test_quota: tests/unit/test_quota.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
