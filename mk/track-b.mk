@@ -34,3 +34,7 @@ tests/unit/test_control: tests/unit/test_control.c $(TRACKB_SRC) tests/stubs/out
 UNIT_TESTS += tests/unit/test_quota
 tests/unit/test_quota: tests/unit/test_quota.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
+
+UNIT_TESTS += tests/unit/test_preempt
+tests/unit/test_preempt: tests/unit/test_preempt.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
