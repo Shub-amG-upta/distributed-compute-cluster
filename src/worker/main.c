@@ -338,7 +338,18 @@ static void send_heartbeat(void)
     memset(&hb, 0, sizeof hb);
     hb.cpu_load = cpu_load_percent();
     hb.njobs = (uint32_t)wjob_count_active();
-    hb.ntel = 0;                        /* C4 fills one telemetry entry per running job */
+    /* Spec §4C/§5D: one telemetry entry per RUNNING job, from the latest 500 ms
+     * sample (monitor_tick -> telemetry_sample). The scheduler stores it, and
+     * `status <id>` shows it. */
+    int it = 0;
+    wjob_t *w;
+    while ((w = wjob_next(&it)) != NULL && hb.ntel < MAX_JOBS_PER_WORKER) {
+        if (w->phase != WJ_RUNNING)
+            continue;
+        hb.tel[hb.ntel].job_id = w->job_id;
+        hb.tel[hb.ntel].t = w->tel;
+        hb.ntel++;
+    }
     wconn_send(MSG_W_HEARTBEAT, &hb);
 }
 
@@ -447,7 +458,9 @@ static void print_status(void)
     int it = 0, n = 0;
     wjob_t *w;
     while ((w = wjob_next(&it)) != NULL) {
-        printf("Job %u %s pid %d cmd %s\n", w->job_id, phase_name(w->phase), (int)w->pid, w->req.cmd);
+        printf("Job %u %s pid %d cmd %s rss %lluKB peak %lluKB cpu %llums\n", w->job_id,
+               phase_name(w->phase), (int)w->pid, w->req.cmd, (unsigned long long)w->tel.rss_kb,
+               (unsigned long long)w->tel.peak_rss_kb, (unsigned long long)w->tel.cpu_ms);
         n++;
     }
     if (n == 0)

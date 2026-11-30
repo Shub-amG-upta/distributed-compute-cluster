@@ -134,10 +134,104 @@ void jobs_on_start(const m_start_job_t *s)
     start_or_wait_for_binary(w);
 }
 
+static const char *kill_word(kill_reason_t r)
+{
+    return r == KILL_PREEMPT ? "preempted" : r == KILL_MIGRATE ? "migrated" : "cancelled";
+}
+
+/* A job waiting for its binary (C6) has no process: report it killed right away. */
+static void kill_pending(wjob_t *w, kill_reason_t r)
+{
+    m_job_done_t d;
+    memset(&d, 0, sizeof d);
+    d.job_id = w->job_id;
+    d.result = RESULT_KILLED;
+    d.exit_code = -1;
+    switch (r) {
+    case KILL_PREEMPT: d.end_reason = END_PREEMPTED; snprintf(d.diagnosis, sizeof d.diagnosis, "Preempted"); break;
+    case KILL_MIGRATE: d.end_reason = END_MIGRATED;  snprintf(d.diagnosis, sizeof d.diagnosis, "Migrated"); break;
+    default:           d.end_reason = END_CANCELLED; snprintf(d.diagnosis, sizeof d.diagnosis, "Cancelled by request"); break;
+    }
+    wconn_send(MSG_W_JOB_DONE, &d);
+    log_line("Job %u killed (%s) before it started", w->job_id, kill_word(r));
+    wjob_free(w);
+}
+
 void jobs_on_kill(const m_kill_job_t *k)
 {
-    /* STUB: C4 (kill handling) */
-    log_line("received S_KILL_JOB for Job %u (handled in C4)", k->job_id);
+    kill_reason_t r = (kill_reason_t)k->reason;
+    if (r != KILL_CANCEL && r != KILL_PREEMPT && r != KILL_MIGRATE) {
+        log_line("Kill for Job %u with unknown reason %u ignored", k->job_id, (unsigned)k->reason);
+        return;
+    }
+    wjob_t *w = wjob_find(k->job_id);
+    if (w == NULL) {
+        /* Our W_JOB_DONE and the scheduler's S_KILL_JOB can cross on the wire:
+         * the job already ended here. The scheduler sorts that out. */
+        log_line("Kill for unknown Job %u ignored (already finished?)", k->job_id);
+        return;
+    }
+    if (w->phase == WJ_PENDING_BIN) {
+        kill_pending(w, r);
+        return;
+    }
+
+    /* We always signal the process GROUP (killpg = kill(-pgid)): the job was made
+     * leader of its own group in sandbox.c, so anything it forked dies with it
+     * instead of living on as an orphan. Reaping and the report happen in the
+     * normal path (jobs_reap -> job_finish), where diag_describe turns kill_sent
+     * + kill_reason into RESULT_KILLED with the right end reason. */
+    if (r == KILL_MIGRATE) {
+        if (w->kill_sent) {
+            log_line("Job %u is already being stopped; migrate ignored", w->job_id);
+            return;
+        }
+        /* Spec §14: SIGTERM first, so the job can catch it and save a final
+         * checkpoint; SIGKILL 2 s later if it is still alive (monitor.c). */
+        w->kill_sent = true;
+        w->kill_reason = KILL_MIGRATE;
+        w->kill_deadline_ms = now_ms() + MIGRATE_GRACE_MS;
+        killpg(w->pid, SIGTERM);
+        log_line("Job %u SIGTERM for migration; SIGKILL in %ds", w->job_id, MIGRATE_GRACE_MS / 1000);
+        return;
+    }
+
+    /* Cancel / preempt: SIGKILL right away. It can't be caught, blocked or
+     * ignored, so the job stops at once. A cancel that arrives during a migrate
+     * grace period escalates to SIGKILL and becomes a cancel. */
+    w->kill_sent = true;
+    w->kill_reason = r;
+    w->kill_deadline_ms = 0;
+    killpg(w->pid, SIGKILL);
+    log_line("Job %u killed (%s)", w->job_id, kill_word(r));
+}
+
+void jobs_kill_all_silently(void)
+{
+    /* Used when the scheduler connection is lost (C1) and on SIGTERM. The jobs
+     * belong to a worker id the scheduler will declare DEAD; it then re-queues
+     * them elsewhere (decision 7). If they kept running here they would run
+     * twice, so they die now, and we send NO W_JOB_DONE for them. */
+    int it = 0;
+    wjob_t *w;
+    while ((w = wjob_next(&it)) != NULL) {
+        if (w->pid > 0) {
+            /* The leader has not been reaped yet (we only reap through
+             * jobs_reap), so its pid is still ours and killpg is safe. */
+            killpg(w->pid, SIGKILL);
+            /* Blocking wait is fine: SIGKILL can't be ignored, so this returns
+             * almost at once and leaves no zombie behind. */
+            while (waitpid(w->pid, NULL, 0) < 0 && errno == EINTR)
+                ;
+            log_line("Job %u killed silently (the scheduler will rescue it)", w->job_id);
+        }
+        if (w->out_fd >= 0)
+            close(w->out_fd);
+        if (w->err_pipe >= 0)
+            close(w->err_pipe);
+        rm_rf(w->dir);
+        wjob_free(w);
+    }
 }
 
 /* ru_maxrss is in KILOBYTES on Linux but in BYTES on macOS (see man getrusage on
@@ -259,9 +353,4 @@ void jobs_reap(void)
             continue;                       /* not a job of ours any more (killed silently) */
         job_finish(w, status, &ru);
     }
-}
-
-void jobs_kill_all_silently(void)
-{
-    /* STUB: C4 (killpg SIGKILL each job, reap it, remove its dir, free the slot). */
 }
