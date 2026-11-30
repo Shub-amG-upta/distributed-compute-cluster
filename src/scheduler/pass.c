@@ -273,6 +273,7 @@ void pass_run(int64_t now)
         /* (c) PRIORITY: move on to the next job. */
     }
 
+    quota_set_order(NULL, 0);   /* the array is freed now: don't leave B6 a dangling pointer */
     free(order);
 }
 

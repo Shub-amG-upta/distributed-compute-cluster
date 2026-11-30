@@ -60,9 +60,17 @@ static void reset(sched_algo_t algo)
     out_stub_reset();
 }
 
+/* Advance the clock and tick. Every live worker is treated as having just sent
+ * a heartbeat, so B4's timeouts (SUSPECTED at ~2.5 s, DEAD at ~6.5 s) never
+ * fire here: these tests are about scheduling, test_fault.c covers timeouts. */
 static void tick(int64_t t)
 {
     t_now = t;
+    for (int i = 0; i < sched_worker_count(); i++) {
+        worker_t *w = sched_worker_at(i);
+        if (w->state != W_DEAD && w->state != W_GONE)
+            w->last_hb_ms = t;
+    }
     sched_tick(t);
 }
 
