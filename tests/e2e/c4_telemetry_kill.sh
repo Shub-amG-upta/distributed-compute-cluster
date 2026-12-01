@@ -10,6 +10,7 @@
 
 cd "$(dirname "$0")/../.." || exit 1
 PORT=${C4_PORT:-18530}
+DPORT=$((PORT + 1000))   # UDP discovery port (the fake scheduler answers it)
 PY=${PYTHON:-python3}
 
 make worker progs >/dev/null || { echo "FAIL  make worker progs"; exit 1; }
@@ -75,13 +76,13 @@ rising() { echo "$1" | awk 'NF { n++; if (n > 1 && $1 <= p) bad = 1; p = $1 } EN
 
 for j in $JOBS; do rm -rf "/tmp/osn_job_$j"; done
 mkfifo "$T/scmd" "$T/wcmd"
-"$PY" -u tests/fakes/fake_scheduler.py --port "$PORT" <"$T/scmd" >"$T/sched.log" 2>&1 &
+"$PY" -u tests/fakes/fake_scheduler.py --port "$PORT" --discovery-port "$DPORT" <"$T/scmd" >"$T/sched.log" 2>&1 &
 SPID=$!
 exec 3>"$T/scmd"
 if ! wait_for "$T/sched.log" "listening on port $PORT" 5; then
     echo "FAIL  fake scheduler did not start (port $PORT busy? set C4_PORT)"; FAILS=1; exit 1
 fi
-env PATH="$JOBPATH:$PATH" ./worker 127.0.0.1 "$PORT" -cores 4 -ram 4096 <"$T/wcmd" >"$T/worker.log" 2>&1 &
+env PATH="$JOBPATH:$PATH" ./worker 127.0.0.1 "$PORT" -cores 4 -ram 4096 -discovery-port "$DPORT" <"$T/wcmd" >"$T/worker.log" 2>&1 &
 WPID=$!
 exec 4>"$T/wcmd"
 wait_for "$T/sched.log" "-> id 1001" 5

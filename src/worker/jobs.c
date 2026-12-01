@@ -15,6 +15,7 @@
 #include "cache.h"
 #include "ckpt.h"
 #include "diag.h"
+#include "drain.h"
 #include "jobs.h"
 #include "log.h"
 #include "monitor.h"
@@ -121,7 +122,10 @@ void jobs_on_start(const m_start_job_t *s)
         log_line("Job %u is already running here; duplicate S_START_JOB ignored", s->job_id);
         return;
     }
-    /* C5: if we are draining we still run it (never drop work silently). */
+    /* It crossed our W_DRAIN on the wire. Never drop work silently: run it, and
+     * the drain simply finishes after it. */
+    if (drain_active())
+        log_line("Job %u arrived while draining; running it", s->job_id);
 
     w = wjob_alloc(s->job_id);
     if (w == NULL) {

@@ -243,7 +243,9 @@ static void install_signals(void)
 
 static void shutdown_now(void)
 {
-    log_line("SIGTERM: shutting down");
+    /* Decision 16: SIGTERM = stop NOW (not graceful). The jobs die without
+     * reports; the scheduler sees the connection close and rescues them. */
+    log_line("SIGTERM: killing %d job(s) and exiting", wjob_count_active());
     jobs_kill_all_silently();           /* C4: kill + reap + clean up each job */
     wconn_close();
     exit(0);
@@ -295,14 +297,13 @@ static void wait_handling_signals(int ms)
     }
 }
 
-/* Connect and register, retrying every 2 s until it works. */
-static void connect_until_registered(void)
+/* Find the scheduler (discovery, then fallback), connect and register, retrying
+ * every 2 s until it works. Signals are still handled between attempts. */
+static void connect_until_registered(bool at_startup)
 {
     for (;;) {
-        if (wconn_find_and_connect() == 0 && wconn_register() >= 0)
+        if (wconn_find_and_connect(at_startup) == 0 && wconn_register() >= 0)
             break;
-        if (g_cfg.fallback_ip[0] == '\0')
-            exit(1);                    /* no address at all: nothing to retry (C5 adds discovery) */
         log_line("Retrying in %d s...", RECONNECT_DELAY_MS / 1000);
         wait_handling_signals(RECONNECT_DELAY_MS);
     }
@@ -312,8 +313,16 @@ static void connect_until_registered(void)
 
 static void handle_disconnect(void)
 {
+    if (drain_active()) {
+        /* We were leaving anyway: don't come back under a new id. The scheduler
+         * rescues the jobs we could not finish. */
+        log_line("Lost connection while draining; killing %d job(s) and exiting", wjob_count_active());
+        jobs_kill_all_silently();
+        wconn_close();
+        exit(1);
+    }
     wconn_on_disconnect();              /* log, kill jobs silently, forget our id */
-    connect_until_registered();         /* new registration => new worker id */
+    connect_until_registered(false);    /* rediscover; new registration => new worker id */
 }
 
 /* ======================= heartbeat ======================= */
@@ -464,8 +473,8 @@ static void print_status(void)
         n++;
     }
     if (n == 0)
-        printf("no active jobs (worker %d, %s)\n", (int)wconn_worker_id(),
-               wconn_connected() ? "connected" : "not connected");
+        printf("no active jobs (worker %d, %s%s)\n", (int)wconn_worker_id(),
+               wconn_connected() ? "connected" : "not connected", drain_active() ? ", draining" : "");
     fflush(stdout);
 }
 
@@ -582,6 +591,7 @@ static void event_loop(void)
             handle_disconnect();
             continue;
         }
+        drain_check();                  /* draining, no jobs, everything sent => W_BYE, exit 0 */
 
         struct pollfd fds[3];
         int nfds = 0;
@@ -656,7 +666,7 @@ int main(int argc, char **argv)
     setup_identity();
     install_signals();
 
-    connect_until_registered();
+    connect_until_registered(true);
     event_loop();
     return 0;
 }

@@ -48,6 +48,7 @@ tests/unit/test_telemetry: tests/unit/test_telemetry.c src/worker/telemetry.c \
 #   make e2e-c2      sandboxed launch through the fake scheduler   (tests/e2e/c2_launch.sh)
 #   make e2e-c3      output, deadlines, reaping, diagnoses          (tests/e2e/c3_jobs.sh)
 #   make e2e-c4      telemetry in heartbeats, cancel/preempt/migrate (tests/e2e/c4_telemetry_kill.sh)
+#   make e2e-c5      drain, SIGTERM, discovery + fallback, rediscovery (tests/e2e/c5_drain.sh)
 e2e-c1: worker
 	bash tests/e2e/c1_register.sh
 
@@ -60,4 +61,7 @@ e2e-c3: worker progs
 e2e-c4: worker progs
 	bash tests/e2e/c4_telemetry_kill.sh
 
-.PHONY: e2e-c1 e2e-c2 e2e-c3 e2e-c4
+e2e-c5: worker progs
+	bash tests/e2e/c5_drain.sh
+
+.PHONY: e2e-c1 e2e-c2 e2e-c3 e2e-c4 e2e-c5

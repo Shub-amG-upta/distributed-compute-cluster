@@ -6,6 +6,7 @@
  * after registration the socket switches to non-blocking and is driven by the
  * poll() loop in main.c. */
 #include <errno.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 
 #include "wconn.h"
+#include "discovery.h"
 #include "jobs.h"
 #include "log.h"
 #include "msg.h"
@@ -29,20 +31,36 @@ static conn_t  g_conn = { .fd = -1 };
 static bool    g_connected = false; /* true once registered and g_conn is live */
 static int32_t g_wid = -1;
 
-int wconn_find_and_connect(void)
+int wconn_find_and_connect(bool at_startup)
 {
-    /* C5 adds UDP discovery here (discovery_find, then the fallback). */
-    if (g_cfg.fallback_ip[0] == '\0') {
-        log_line("Error: no scheduler address given (UDP discovery is added in C5)");
+    char ip[64];
+    uint16_t port = 0;
+
+    /* 1. UDP discovery (A1's discovery_find): broadcast "OSN_DISCOVER 1 worker",
+     *    up to 3 attempts of 2 s each. The scheduler's reply carries only its TCP
+     *    port; its IP is the SOURCE address of the reply datagram. */
+    log_line("Looking for scheduler via UDP discovery (port %u)...", (unsigned)g_cfg.discovery_port);
+    if (discovery_find(g_cfg.discovery_port, "worker", ip, &port) == 0) {
+        log_line("Scheduler found at %s:%u.", ip, (unsigned)port);
+    } else if (g_cfg.fallback_ip[0] != '\0') {
+        /* 2. Nobody answered (other subnet, broadcast blocked on campus Wi-Fi...):
+         *    use the address from the command line. */
+        strlcpy_osn(ip, g_cfg.fallback_ip, sizeof ip);
+        port = g_cfg.fallback_port;
+        log_line("No discovery reply, using fallback %s:%u.", ip, (unsigned)port);
+    } else {
+        log_line("Error: no scheduler found via UDP discovery and no fallback address given.");
+        if (at_startup)
+            exit(1);
         return -1;
     }
-    log_line("Connecting to scheduler at %s:%u...", g_cfg.fallback_ip, (unsigned)g_cfg.fallback_port);
+
+    log_line("Connecting to scheduler at %s:%u...", ip, (unsigned)port);
     /* tcp_connect gives up after the timeout instead of hanging for a minute on
      * an unreachable host; it returns a blocking fd. */
-    int fd = tcp_connect(g_cfg.fallback_ip, g_cfg.fallback_port, CONNECT_TIMEOUT_MS);
+    int fd = tcp_connect(ip, port, CONNECT_TIMEOUT_MS);
     if (fd < 0) {
-        log_line("Could not connect to %s:%u: %s", g_cfg.fallback_ip,
-                 (unsigned)g_cfg.fallback_port, strerror(errno));
+        log_line("Could not connect to %s:%u: %s", ip, (unsigned)port, strerror(errno));
         return -1;
     }
     g_fd = fd;
@@ -188,6 +206,26 @@ void wconn_close(void)
     g_connected = false;
     close_blocking_fd();
     g_wid = -1;
+}
+
+int wconn_flush_blocking(int timeout_ms)
+{
+    if (!g_connected)
+        return -1;
+    int64_t end = now_ms() + timeout_ms;
+    while (conn_pending(&g_conn) > 0) {
+        if (conn_flush(&g_conn) < 0)
+            return -1;
+        if (conn_pending(&g_conn) == 0)
+            break;
+        int64_t left = end - now_ms();
+        if (left <= 0)
+            return -1;
+        struct pollfd p = { .fd = g_conn.fd, .events = POLLOUT, .revents = 0 };
+        if (poll(&p, 1, (int)left) < 0 && errno != EINTR)
+            return -1;
+    }
+    return 0;
 }
 
 void wconn_on_disconnect(void)

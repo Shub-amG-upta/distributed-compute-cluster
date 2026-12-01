@@ -10,6 +10,7 @@
 
 cd "$(dirname "$0")/../.." || exit 1
 PORT=${C3_PORT:-18520}
+DPORT=$((PORT + 1000))   # UDP discovery port (the fake scheduler answers it)
 PY=${PYTHON:-python3}
 
 make worker progs >/dev/null || { echo "FAIL  make worker progs"; exit 1; }
@@ -83,13 +84,13 @@ mkdir -m 755 "$T/sp"
 printf '#!/bin/sh\nsleep 300 &\necho "spawned $!"\n' >"$T/sp/spawner"
 chmod 755 "$T/sp/spawner"
 mkfifo "$T/scmd"
-"$PY" -u tests/fakes/fake_scheduler.py --port "$PORT" <"$T/scmd" >"$T/sched.log" 2>&1 &
+"$PY" -u tests/fakes/fake_scheduler.py --port "$PORT" --discovery-port "$DPORT" <"$T/scmd" >"$T/sched.log" 2>&1 &
 SPID=$!
 exec 3>"$T/scmd"
 if ! wait_for "$T/sched.log" "listening on port $PORT" 5; then
     echo "FAIL  fake scheduler did not start (port $PORT busy? set C3_PORT)"; FAILS=1; exit 1
 fi
-env PATH="$T/sp:$JOBPATH:$PATH" ./worker 127.0.0.1 "$PORT" -cores 4 -ram 2048 </dev/null >"$T/worker.log" 2>&1 &
+env PATH="$T/sp:$JOBPATH:$PATH" ./worker 127.0.0.1 "$PORT" -cores 4 -ram 2048 -discovery-port "$DPORT" </dev/null >"$T/worker.log" 2>&1 &
 WPID=$!
 wait_for "$T/sched.log" "-> id 1001" 5
 
