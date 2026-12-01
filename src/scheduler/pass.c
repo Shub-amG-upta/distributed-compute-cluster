@@ -163,6 +163,7 @@ static bool start_job(job_t *j, worker_t *w, int ncands, const char *why, int64_
     j->term_signal = 0;
     j->diagnosis[0] = '\0';
     memset(&j->tel, 0, sizeof j->tel);
+    choose_job_placed(j->id);               /* cache-miss count restarts (B3) */
 
     core_job_set_state(j, JOB_RUNNING, 0, NULL);
 

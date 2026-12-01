@@ -27,6 +27,14 @@ void choose_reset(void)
     memset(g_misses, 0, sizeof g_misses);
 }
 
+/* The 3-miss limit is per placement: a job that moves to another worker
+ * (migrate, preempt, rescue) gets a fresh count there. */
+void choose_job_placed(uint32_t job_id)
+{
+    if (job_id <= MAX_JOBS)
+        g_misses[job_id] = 0;
+}
+
 /* ======================================================================
  * The tiebreak
  * ====================================================================== */
