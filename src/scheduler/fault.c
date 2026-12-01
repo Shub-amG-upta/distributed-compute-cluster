@@ -133,6 +133,8 @@ static void declare_dead(worker_t *w, uint32_t missed)
         w->conn_open = false;
     }
     worker_clear_hashes(w);                /* never used again: free the memory */
+    w->cpu_load = 0;                       /* last heartbeat's figure is meaningless now
+                                            * (otherwise `nodes` shows a stale CPU %) */
     fault_rescue_worker(w);
 }
 

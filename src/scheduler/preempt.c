@@ -9,8 +9,14 @@
  *                 recently submitted first (decision 2).
  *   Just enough:  take victims greedily in that order until enough is freed,
  *                 then drop any that turned out unnecessary.
- *   Which worker: fewest victims, then fewest victim cores, then lowest id
- *                 (decision 3).
+ *   Which worker: the one whose victims matter least (spec 10 "starting from
+ *                 the lowest priority", applied across the cluster): compare
+ *                 the MOST important victim of each plan, the plan whose most
+ *                 important victim has the lower priority wins; then fewest
+ *                 victims, fewest victim cores, newer submission, lowest id
+ *                 (decision 3 as tie-breakers). Without the first rule a
+ *                 prio-2 job on worker 1001 was killed while a prio-3 one ran
+ *                 on 1002.
  *   The hold:     killed jobs go back to QUEUED but are skipped until the
  *                 priority-1 job has started (Order step 1); otherwise they'd
  *                 grab the freed cores straight back.
@@ -106,26 +112,59 @@ static uint64_t victim_cores(job_t **victims, int n)
     return c;
 }
 
+/* The most important victim of a plan: lowest prio number (1 = highest);
+ * among equals the OLDEST one (killing newer work is preferred). */
+static const job_t *top_victim(job_t **victims, int n)
+{
+    const job_t *top = victims[0];
+    for (int i = 1; i < n; i++) {
+        const job_t *v = victims[i];
+        if (v->spec.prio < top->spec.prio ||
+            (v->spec.prio == top->spec.prio && v->submit_ms < top->submit_ms))
+            top = v;
+    }
+    return top;
+}
+
+/* Is plan A (on worker wa) better than plan B (on worker wb)? */
+static bool plan_better(job_t **a, int na, const worker_t *wa,
+                        job_t **b, int nb, const worker_t *wb)
+{
+    const job_t *ta = top_victim(a, na), *tb = top_victim(b, nb);
+    if (ta->spec.prio != tb->spec.prio)
+        return ta->spec.prio > tb->spec.prio;          /* its victims matter less */
+    if (na != nb)
+        return na < nb;                                /* fewer victims */
+    uint64_t ca = victim_cores(a, na), cb = victim_cores(b, nb);
+    if (ca != cb)
+        return ca < cb;                                /* fewer victim cores */
+    if (ta->submit_ms != tb->submit_ms)
+        return ta->submit_ms > tb->submit_ms;          /* newer work goes first */
+    return wa->id < wb->id;                            /* deterministic */
+}
+
 bool preempt_try(job_t *j, int64_t now)
 {
     if (j == NULL || j->spec.prio != 1)
         return false;   /* decision 1: only jobs submitted with -prio 1 */
 
     /* A preemption for this job is already in flight (victims still dying):
-     * don't kill more on every pass. Only a reservation on an ALIVE worker
-     * counts: one left on a worker that can no longer take jobs must never
-     * block this job forever (safety net; core.c clears those anyway). */
+     * don't kill more on every pass. A reservation counts on a worker that can
+     * still take the job: ALIVE, or SUSPECTED (it may come back; preempting a
+     * second victim elsewhere would kill a job for nothing). One left on a
+     * worker that can never take jobs again must not block this job forever
+     * (safety net: core.c clears DRAINING / GONE / DEAD reservations anyway). */
     int nw = sched_worker_count();
     for (int i = 0; i < nw; i++) {
         worker_t *w = sched_worker_at(i);
-        if (w != NULL && w->reserved_for_job == j->id && w->state == W_ALIVE)
+        if (w != NULL && w->reserved_for_job == j->id &&
+            (w->state == W_ALIVE || w->state == W_SUSPECTED))
             return false;
     }
 
     worker_t *best_w = NULL;
     job_t *best[MAX_JOBS_PER_WORKER];
     int best_n = 0;
-    uint64_t best_cores = 0;
 
     for (int i = 0; i < nw; i++) {
         worker_t *w = sched_worker_at(i);
@@ -139,14 +178,10 @@ bool preempt_try(job_t *j, int64_t now)
         int n = plan_victims(w, j, victims);
         if (n == 0)
             continue;
-        uint64_t vc = victim_cores(victims, n);
 
-        /* Fewest victims, then fewest victim cores. Workers are scanned in
-         * ascending id, so strict '<' keeps the lowest id on a full tie. */
-        if (best_w == NULL || n < best_n || (n == best_n && vc < best_cores)) {
+        if (best_w == NULL || plan_better(victims, n, w, best, best_n, best_w)) {
             best_w = w;
             best_n = n;
-            best_cores = vc;
             memcpy(best, victims, (size_t)n * sizeof victims[0]);
         }
     }

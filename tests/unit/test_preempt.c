@@ -255,6 +255,88 @@ static void test_try_ignores_reservation_on_dead_worker(void)
     EQ(out_stub_kills[out_stub_nkills - 1].wid, 1002);
 }
 
+static void test_suspected_reservation_still_in_flight(void)
+{
+    /* Two 4-core workers, one preemptible 4-core job on each. */
+    reset(ALGO_PRIORITY);
+    worker_t *w1 = add_worker(4, 4096, 0);
+    uint32_t v1 = submit_job(victim("mdot", 4, 3));
+    tick_at(0, true);
+    worker_t *w2 = add_worker(4, 4096, 0);
+    submit_job(victim("mdot", 4, 3));
+    tick_at(10, true);
+
+    uint32_t h = submit_job((bt_job_t){ .user = "lordz", .cores = 4, .prio = 1 });
+    tick_at(1000, true);
+    EQ(out_stub_nkills, 1);
+    EQ(out_stub_kills[0].wid, 1001);
+    EQ(w1->reserved_for_job, h);
+
+    /* Only 1002 heartbeats until ~3 s: 1001 becomes SUSPECTED. */
+    for (int64_t t = 1500; t <= 3600; t += 300) {
+        t_now = t;
+        w2->last_hb_ms = t;
+        pass_request();
+        sched_tick(t);
+    }
+    EQ(w1->state, W_SUSPECTED);
+    EQ(out_stub_nkills, 1);                     /* no second victim */
+    EQ(w2->reserved_for_job, 0);
+    EQ(w1->reserved_for_job, h);
+
+    /* 1001 recovers and confirms the kill: H runs there. */
+    t_now = 3700;
+    heartbeat(w1);
+    EQ(w1->state, W_ALIVE);
+    report_done(w1->id, v1, RESULT_KILLED, END_PREEMPTED);
+    tick_at(3800, true);
+    EQ(st(h), JOB_RUNNING);
+    EQ(sched_job(h)->worker_id, 1001);
+}
+
+static void test_lowest_priority_victim_across_workers(void)
+{
+    /* The live-run scenario: a prio-2 victim on 1001, a prio-3 victim on
+     * 1002. Spec 10: start from the LOWEST priority, so kill on 1002 even
+     * though 1001 has the lower id. */
+    reset(ALGO_PRIORITY);
+    add_worker(2, 4096, 0);
+    uint32_t p2 = submit_job(victim("mdot", 2, 2));
+    tick_at(0, true);
+    add_worker(2, 4096, 0);
+    uint32_t p3 = submit_job(victim("mdot", 2, 3));
+    tick_at(10, true);
+    EQ(sched_job(p2)->worker_id, 1001);
+    EQ(sched_job(p3)->worker_id, 1002);
+
+    submit_job((bt_job_t){ .user = "lordz", .cores = 2, .prio = 1 });
+    tick_at(1000, true);
+    EQ(out_stub_nkills, 1);
+    EQ(out_stub_kills[0].job_id, p3);
+    EQ(out_stub_kills[0].wid, 1002);
+    CHECK(!sched_job(p2)->kill_pending);
+}
+
+static void test_one_low_victim_beats_two_lower(void)
+{
+    /* Two prio-3 victims beat one prio-2 victim: their most important
+     * member (prio 3) matters less than the prio-2 job. */
+    reset(ALGO_PRIORITY);
+    add_worker(2, 4096, 0);                                 /* 1001: two 1-core prio-3 */
+    submit_job(victim("mdot", 1, 3));
+    submit_job(victim("mdot", 1, 3));
+    tick_at(0, true);
+    add_worker(2, 4096, 0);                                 /* 1002: one 2-core prio-2 */
+    uint32_t p2 = submit_job(victim("kaush", 2, 2));
+    tick_at(10, true);
+    submit_job((bt_job_t){ .user = "lordz", .cores = 2, .prio = 1 });
+    tick_at(1000, true);
+    EQ(out_stub_nkills, 2);
+    EQ(out_stub_kills[0].wid, 1001);
+    EQ(out_stub_kills[1].wid, 1001);
+    CHECK(!sched_job(p2)->kill_pending);
+}
+
 int main(void)
 {
     log_set_component("SCHEDULER");
@@ -268,6 +350,9 @@ int main(void)
     test_worker_dies_during_preemption();
     test_reservation_dropped_on_drain();
     test_try_ignores_reservation_on_dead_worker();
+    test_suspected_reservation_still_in_flight();
+    test_lowest_priority_victim_across_workers();
+    test_one_low_victim_beats_two_lower();
     sched_init(ALGO_FIFO);
     return CHECK_SUMMARY();
 }

@@ -253,6 +253,27 @@ static void test_checkpoint_freed_when_final(void)
     EQ(sched_job(j)->ckpt_len, 8);
 }
 
+static void test_checkpoint_ignored_when_final(void)
+{
+    reset(ALGO_FIFO);
+    worker_t *w = add_worker(2, 1024, 0);
+    uint32_t j = submit_job((bt_job_t){ 0 });
+    tick_at(0, true);
+    put_ckpt(w, j, "count 3\n");
+    EQ(sched_job(j)->ckpt_seq, 1);
+    char msg[256];
+    EQ(sched_migrate(j, "legz", msg, sizeof msg), 0);
+    EQ(sched_cancel(j, "legz", msg, sizeof msg), 0);    /* CANCELLED, kill pending */
+    EQ(sched_job(j)->ckpt_len, 0);                      /* freed on CANCELLED (fix 5) */
+    put_ckpt(w, j, "count 4\n");                       /* final checkpoint arrives */
+    EQ(sched_job(j)->ckpt_seq, 1);                      /* not counted */
+    EQ(sched_job(j)->ckpt_len, 0);
+    CHECK(sched_job(j)->ckpt == NULL);                  /* nothing re-allocated */
+    report_done(w->id, j, RESULT_KILLED, END_CANCELLED);
+    EQ(sched_job(j)->ckpt_len, 0);
+    EQ(st(j), JOB_CANCELLED);
+}
+
 int main(void)
 {
     log_set_component("SCHEDULER");
@@ -263,6 +284,7 @@ int main(void)
     test_checkpoint_store();
     test_cancel_diagnosis_survives_done();
     test_checkpoint_freed_when_final();
+    test_checkpoint_ignored_when_final();
     sched_init(ALGO_FIFO);
     return CHECK_SUMMARY();
 }

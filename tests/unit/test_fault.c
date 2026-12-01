@@ -48,7 +48,11 @@ static void test_suspect_dead_rescue(void)
     EQ(out_stub_events[out_stub_find_event("SUSPECTED")].user[0], 'l');
 
     t_now = 3000;
-    heartbeat(w1);                              /* back to ALIVE */
+    m_heartbeat_t hb;
+    memset(&hb, 0, sizeof hb);
+    hb.cpu_load = 61;
+    sched_worker_heartbeat(w1->id, &hb);        /* back to ALIVE, CPU 61% */
+    EQ(w1->cpu_load, 61);
     EQ(w1->state, W_ALIVE);
 
     /* Silent from 3.0 s: SUSPECTED at 5.5 s, DEAD at 3.0 + 6.5 = 9.5 s. */
@@ -61,6 +65,7 @@ static void test_suspect_dead_rescue(void)
     tick_only(9500, w2);
     log = capture_end();
     EQ(w1->state, W_DEAD);
+    EQ(w1->cpu_load, 0);                        /* no stale CPU % in `nodes` */
     CHECK(strstr(log, "Worker 1001 SUSPECTED -> DEAD (3 missed heartbeats)") != NULL);
     CHECK(strstr(log, "Job 1 RUNNING -> LOST -> QUEUED") != NULL);
     CHECK(!w1->conn_open);
