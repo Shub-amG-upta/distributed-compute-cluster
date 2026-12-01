@@ -73,3 +73,27 @@ a2-smoke: all
 .PHONY: a3-sessions
 a3-sessions: all
 	bash tests/e2e/a3_sessions.sh
+
+# ---------------------------------------------------------------------------
+# A4 — the interactive ./client program (spec §3)
+# ./client is built by the root Makefile from src/client/*.c.
+#   bash tests/e2e/a4_client.sh     end-to-end test (~30 s; uses a pseudo-terminal)
+# ---------------------------------------------------------------------------
+UNIT_TESTS += tests/unit/test_cmdparse
+
+tests/unit/test_cmdparse: tests/unit/test_cmdparse.c tests/unit/check.h src/client/cmdparse.c \
+                          src/client/cmdparse.h $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -Isrc/client -o $@ $(filter %.c,$^)
+
+.PHONY: a4-client
+a4-client: all
+	bash tests/e2e/a4_client.sh
+
+# ---------------------------------------------------------------------------
+# A5 — streaming logs, `logs -f` (spec §6)
+# Follow subscriptions live in src/scheduler/logbuf.c; test_logbuf covers them.
+#   bash tests/e2e/a5_follow.sh     end-to-end test (~30 s)
+# ---------------------------------------------------------------------------
+.PHONY: a5-follow
+a5-follow: all
+	bash tests/e2e/a5_follow.sh

@@ -307,10 +307,19 @@ static void send_log_data(int conn_id, uint32_t job_id, const uint8_t *p, size_t
     server_send(conn_id, MSG_S_LOG_DATA, &d);
 }
 
-/* C_LOGS: REPLY_OK, then the ring as S_LOG_DATA (oldest first), then S_LOG_END. */
+/*
+ * C_LOGS: REPLY_OK, then the ring as S_LOG_DATA (oldest first), then:
+ *   follow=0                 S_LOG_END now (footer "(no output yet)" if empty)
+ *   follow=1, job finished   S_LOG_END "-- Job N finished --" now
+ *   follow=1, job not done   subscribe: new output is forwarded as it arrives
+ *                            (logbuf.c), and the footer comes when the job ends.
+ * All of this happens in one step of the single-threaded loop, so no output
+ * can slip in between the ring dump and the subscription.
+ */
 static void handle_logs(session_t *s, const m_logs_t *m)
 {
-    if (!sched_job(m->job_id)) {
+    const job_t *j = sched_job(m->job_id);
+    if (!j) {
         reply_err(s->conn_id, MSG_C_LOGS, "no such job %u.", m->job_id);
         return;
     }
@@ -325,10 +334,16 @@ static void handle_logs(session_t *s, const m_logs_t *m)
     m_log_end_t end;
     memset(&end, 0, sizeof end);
     end.job_id = m->job_id;
-    if (m->follow)
-        strlcpy_osn(end.footer, "(follow mode arrives in A5)", sizeof end.footer);
-    else if (n1 + n2 == 0)
+    if (m->follow) {
+        if (!job_state_is_terminal(j->state)) {
+            logbuf_subscribe(s->conn_id, m->job_id);
+            log_line("Client '%s' following Job %u logs", s->username, m->job_id);
+            return;                                  /* the footer comes later */
+        }
+        snprintf(end.footer, sizeof end.footer, "-- Job %u finished --", m->job_id);
+    } else if (n1 + n2 == 0) {
         strlcpy_osn(end.footer, "(no output yet)", sizeof end.footer);
+    }
     server_send(s->conn_id, MSG_S_LOG_END, &end);
 }
 
@@ -391,7 +406,9 @@ void clients_on_frame(int conn_id, uint16_t type, const uint8_t *p, uint32_t len
     case MSG_C_CANCEL:
     case MSG_C_MIGRATE:     handle_cancel_or_migrate(s, type, m.ref.job_id); break;
     case MSG_C_LOGS:        handle_logs(s, &m.logs); break;
-    case MSG_C_LOGS_STOP:   break;     /* no reply; A5 ends the follow here */
+    case MSG_C_LOGS_STOP:              /* Ctrl+C in the client: S_LOG_END with an empty footer */
+        logbuf_unsubscribe(conn_id, m.ref.job_id, "");
+        break;
     case MSG_C_CRONS:
     case MSG_C_CANCEL_CRON: reply_err(conn_id, type, "cron is not available yet."); break;
     }
@@ -404,7 +421,8 @@ void clients_on_close(int conn_id)
         return;
     if (s->logged_in)
         log_line("Client '%s' disconnected.", s->username);
-    memset(s, 0, sizeof *s);           /* A5 will also drop log subscriptions here */
+    logbuf_drop_conn(conn_id);         /* its follows end silently: nobody to tell */
+    memset(s, 0, sizeof *s);
 }
 
 /* Part 2 of sched_api.h: "[Event] <text>" to EVERY session logged in as user. */
