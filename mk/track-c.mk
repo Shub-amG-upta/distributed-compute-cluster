@@ -25,10 +25,12 @@ tests/unit/test_sandbox: tests/unit/test_sandbox.c src/worker/sandbox.c common/n
                          tests/bin/write_probe tests/bin/fork_many
 	$(CC) $(CFLAGS) -Isrc/worker -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
 
-# C2: cache lookup (C6 extends this test)
+# C2 + C6: cache lookup, receive/verify, LRU eviction, inventory (uses tests/bin/pad_*)
 UNIT_TESTS += tests/unit/test_cache
-tests/unit/test_cache: tests/unit/test_cache.c src/worker/cache.c src/worker/sandbox.c common/net.c \
-                       common/util.c src/worker/cache.h src/worker/sandbox.h common/types.h tests/unit/check.h
+tests/unit/test_cache: tests/unit/test_cache.c src/worker/cache.c src/worker/sandbox.c src/worker/wjobs.c \
+                       common/net.c common/util.c common/sha256.c common/log.c \
+                       src/worker/cache.h src/worker/sandbox.h src/worker/wjobs.h common/types.h tests/unit/check.h \
+                     | tests/bin/pad_a tests/bin/pad_b tests/bin/pad_c tests/bin/hello
 	$(CC) $(CFLAGS) -Isrc/worker -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
 
 # C3: crash diagnosis
@@ -37,10 +39,19 @@ tests/unit/test_diag: tests/unit/test_diag.c src/worker/diag.c src/worker/sandbo
                       src/worker/diag.h src/worker/sandbox.h common/types.h tests/unit/check.h
 	$(CC) $(CFLAGS) -Isrc/worker -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
 
+# C4: live telemetry
+UNIT_TESTS += tests/unit/test_telemetry
+tests/unit/test_telemetry: tests/unit/test_telemetry.c src/worker/telemetry.c \
+                           src/worker/telemetry.h src/worker/wjobs.h common/types.h tests/unit/check.h
+	$(CC) $(CFLAGS) -Isrc/worker -Itests/unit -o $@ $(filter %.c,$^) $(LDLIBS)
+
 # End-to-end tests (need the worker + python3, take a few seconds; not part of `make test`).
 #   make e2e-c1      registration, clamping, heartbeats, reconnect (tests/e2e/c1_register.sh)
 #   make e2e-c2      sandboxed launch through the fake scheduler   (tests/e2e/c2_launch.sh)
 #   make e2e-c3      output, deadlines, reaping, diagnoses          (tests/e2e/c3_jobs.sh)
+#   make e2e-c4      telemetry in heartbeats, cancel/preempt/migrate (tests/e2e/c4_telemetry_kill.sh)
+#   make e2e-c5      drain, SIGTERM, discovery + fallback, rediscovery (tests/e2e/c5_drain.sh)
+#   make e2e-c6      executable cache: transfer, hit, miss, LRU, inventory (tests/e2e/c6_cache.sh)
 e2e-c1: worker
 	bash tests/e2e/c1_register.sh
 
@@ -50,4 +61,13 @@ e2e-c2: worker progs
 e2e-c3: worker progs
 	bash tests/e2e/c3_jobs.sh
 
-.PHONY: e2e-c1 e2e-c2 e2e-c3
+e2e-c4: worker progs
+	bash tests/e2e/c4_telemetry_kill.sh
+
+e2e-c5: worker progs
+	bash tests/e2e/c5_drain.sh
+
+e2e-c6: worker progs
+	bash tests/e2e/c6_cache.sh
+
+.PHONY: e2e-c1 e2e-c2 e2e-c3 e2e-c4 e2e-c5 e2e-c6

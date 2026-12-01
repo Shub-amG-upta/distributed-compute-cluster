@@ -153,6 +153,9 @@ int main(void)
     o = D(st_exit(3), false, false, true, KILL_MIGRATE, -1, 0);         /* exited from its SIGTERM handler */
     CHECK_EQ_INT(o.result, RESULT_KILLED);
     CHECK_EQ_INT(o.reason, END_MIGRATED);
+    o = D(st_exit(0), false, false, true, KILL_MIGRATE, -1, 0);         /* saved on SIGTERM, exit(0) */
+    CHECK_EQ_INT(o.result, RESULT_KILLED);
+    CHECK_EQ_INT(o.reason, END_MIGRATED);
     o = D(st_exit(0), false, false, true, KILL_CANCEL, -1, 0);          /* finished before the kill landed */
     CHECK_EQ_INT(o.result, RESULT_COMPLETED);
     CHECK_EQ_INT(o.reason, END_EXITED);

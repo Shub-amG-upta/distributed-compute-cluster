@@ -12,6 +12,7 @@
 
 cd "$(dirname "$0")/../.." || exit 1
 PORT=${C2_PORT:-18510}
+DPORT=$((PORT + 1000))   # UDP discovery port (the fake scheduler answers it)
 PY=${PYTHON:-python3}
 
 make worker progs >/dev/null || { echo "FAIL  make worker progs"; exit 1; }
@@ -89,14 +90,14 @@ cp tests/bin/hello "$T/cache/hello-$HELLO_HASH"          # pre-cached (C6 will d
 cp tests/bin/sleeper "$T/cache/sleeper-$SLEEPER_HASH"
 
 mkfifo "$T/scmd" "$T/wcmd"
-"$PY" -u tests/fakes/fake_scheduler.py --port "$PORT" <"$T/scmd" >"$T/sched.log" 2>&1 &
+"$PY" -u tests/fakes/fake_scheduler.py --port "$PORT" --discovery-port "$DPORT" <"$T/scmd" >"$T/sched.log" 2>&1 &
 SPID=$!
 exec 3>"$T/scmd"
 if ! wait_for "$T/sched.log" "listening on port $PORT" 5; then
     echo "FAIL  fake scheduler did not start (port $PORT busy? set C2_PORT)"; FAILS=1; exit 1
 fi
 env PATH="$JOBPATH:$PATH" OSN_CACHE_DIR="$T/cache" \
-    ./worker 127.0.0.1 "$PORT" -cores 2 -ram 1024 <"$T/wcmd" >"$T/worker.log" 2>&1 &
+    ./worker 127.0.0.1 "$PORT" -cores 2 -ram 1024 -discovery-port "$DPORT" <"$T/wcmd" >"$T/worker.log" 2>&1 &
 WPID=$!
 exec 4>"$T/wcmd"
 wait_for "$T/sched.log" "-> id 1001" 5

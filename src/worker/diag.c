@@ -70,8 +70,14 @@ void diag_describe(int st, bool timed_out, bool mem_killed, bool kill_sent, kill
         return;
     }
 
-    /* 2. The scheduler asked us to kill it (C4: cancel / preempt / migrate). */
-    if (kill_sent && !clean_exit) {
+    /* 2. The scheduler asked us to kill it (C4: cancel / preempt / migrate).
+     *    Cancel/preempt use SIGKILL, which can't be caught: an exit 0 then proves
+     *    the job finished BEFORE the signal arrived, so it really COMPLETED.
+     *    Migrate uses SIGTERM, which the job may catch to save a checkpoint and
+     *    exit(0) (tests/progs/ckpt_counter does exactly that). That exit 0 is the
+     *    graceful answer to our request, so it is always MIGRATED: reporting
+     *    COMPLETED would make the scheduler drop a job that was only paused. */
+    if (kill_sent && (!clean_exit || kr == KILL_MIGRATE)) {
         *result = RESULT_KILLED;
         switch (kr) {
         case KILL_PREEMPT: *reason = END_PREEMPTED; snprintf(diag, n, "Preempted"); break;

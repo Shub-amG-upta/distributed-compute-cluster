@@ -40,6 +40,8 @@ typedef struct {
     uint64_t      ck_ino, ck_size;
     int64_t       ck_mtime_ns;
     char          cache_path[OSN_PATH_MAX]; /* C6: cached binary used by this job ("" if bare) */
+    bool          started_on_arrival;  /* C6: started by S_BIN_END after a cache miss; the
+                                          scheduler's repeat S_START_JOB is then expected */
 } wjob_t;
 
 /* Take a free slot for job_id. Returns NULL if the table is full or job_id is

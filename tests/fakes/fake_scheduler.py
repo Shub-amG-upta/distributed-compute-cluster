@@ -9,7 +9,10 @@ Every printed line starts with the seconds since start, e.g. "[  4.5] HB ...",
 so tests can check timing.
 
 Usage:
-    python3 tests/fakes/fake_scheduler.py [--port 18500] [--script FILE]
+    python3 tests/fakes/fake_scheduler.py [--port 18500] [--script FILE] [--discovery-port P]
+
+With --discovery-port it also answers UDP discovery like the real scheduler
+(docs/00-base.md §7.5): "OSN_DISCOVER 1 worker|client" -> "OSN_SCHEDULER 1 <port>".
 
 Commands (one per line; "#" starts a comment):
     start <job> <cmd> [time_s=10] [ram_mb=256] [attempt=1]   S_START_JOB, bare command
@@ -91,8 +94,15 @@ def describe(t, m):
 
 
 class FakeScheduler:
-    def __init__(self, port):
+    def __init__(self, port, discovery_port=None):
         self.port = port
+        self.usock = None
+        if discovery_port:
+            self.usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.usock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                self.usock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            self.usock.bind(("0.0.0.0", discovery_port))
         self.next_id = 1001
         self.conn = None          # current worker socket
         self.fb = None            # its FrameBuffer
@@ -261,12 +271,23 @@ class FakeScheduler:
         except (ValueError, OSError) as e:
             out("ERROR %s: %s" % (line, e))
 
+    def on_discovery(self):
+        data, addr = self.usock.recvfrom(256)
+        text = data.decode(errors="replace")
+        if text in ("OSN_DISCOVER 1 worker", "OSN_DISCOVER 1 client"):
+            self.usock.sendto(("OSN_SCHEDULER 1 %d" % self.port).encode(), addr)
+            out("DISCOVER from %s:%d (%s) -> replied with TCP port %d" % (addr[0], addr[1], text.split()[-1], self.port))
+
     # ------------------------------------------------------------ loop
     def loop(self):
         out("listening on port %d" % self.port)
+        if self.usock:
+            out("answering discovery on UDP port %d" % self.usock.getsockname()[1])
         while True:
-            rl = [self.lsock, self.wake_r] + ([self.conn] if self.conn else [])
+            rl = [self.lsock, self.wake_r] + ([self.conn] if self.conn else []) + ([self.usock] if self.usock else [])
             r, _, _ = select.select(rl, [], [])
+            if self.usock and self.usock in r:
+                self.on_discovery()
             if self.lsock in r:
                 self.accept()
             if self.conn is not None and self.conn in r:
@@ -305,9 +326,10 @@ def main():
     ap = argparse.ArgumentParser(description="Fake OSN scheduler for worker tests")
     ap.add_argument("--port", type=int, default=18500)
     ap.add_argument("--script", help="file with one command per line (instead of stdin)")
+    ap.add_argument("--discovery-port", type=int, help="also answer UDP discovery on this port")
     args = ap.parse_args()
 
-    fs = FakeScheduler(args.port)
+    fs = FakeScheduler(args.port, args.discovery_port)
     src = open(args.script) if args.script else sys.stdin
     threading.Thread(target=command_reader, args=(fs, src), daemon=True).start()
     try:
