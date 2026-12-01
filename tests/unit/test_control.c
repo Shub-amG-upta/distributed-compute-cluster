@@ -226,6 +226,33 @@ static void test_cancel_diagnosis_survives_done(void)
     CHECK_EQ_STR(sched_job(id)->diagnosis, "Binary could not be delivered (3 cache misses)");
 }
 
+static void test_checkpoint_freed_when_final(void)
+{
+    reset(ALGO_FIFO);
+    worker_t *w = add_worker(2, 1024, 0);
+    uint32_t j = submit_job((bt_job_t){ 0 });
+    tick_at(0, true);
+    put_ckpt(w, j, "count 5\n");
+    report_done(w->id, j, RESULT_COMPLETED, END_EXITED);
+    EQ(st(j), JOB_COMPLETED);
+    CHECK(sched_job(j)->ckpt == NULL);
+    EQ(sched_job(j)->ckpt_len, 0);
+    EQ(sched_job(j)->ckpt_seq, 1);              /* status still knows #1 */
+
+    /* Migrate -> QUEUED keeps it: the job will run again. */
+    reset(ALGO_FIFO);
+    w = add_worker(2, 1024, 0);
+    j = submit_job((bt_job_t){ 0 });
+    tick_at(0, true);
+    put_ckpt(w, j, "count 5\n");
+    char msg[256];
+    EQ(sched_migrate(j, "legz", msg, sizeof msg), 0);
+    report_done(w->id, j, RESULT_KILLED, END_MIGRATED);
+    EQ(st(j), JOB_QUEUED);
+    CHECK(sched_job(j)->ckpt != NULL);
+    EQ(sched_job(j)->ckpt_len, 8);
+}
+
 int main(void)
 {
     log_set_component("SCHEDULER");
@@ -235,6 +262,7 @@ int main(void)
     test_migrate_edges();
     test_checkpoint_store();
     test_cancel_diagnosis_survives_done();
+    test_checkpoint_freed_when_final();
     sched_init(ALGO_FIFO);
     return CHECK_SUMMARY();
 }

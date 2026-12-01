@@ -229,8 +229,17 @@ int core_job_set_state(job_t *j, job_state_t to, int flags, const char *reason)
     /* Delta update: +1 entering {QUEUED, WAITING}, -1 leaving, 0 moving inside. */
     g_admitted += in_admitted(to) - in_admitted(from);
 
-    if (job_state_is_terminal(to))
+    if (job_state_is_terminal(to)) {
         j->end_ms = core_now();
+        /* A final job never runs again, so its checkpoint bytes are dead
+         * weight (up to CKPT_MAX_BYTES per job, for every finished job).
+         * Free them, but keep ckpt_seq and ckpt_ms so `status` can still show
+         * which checkpoint it reached. LOST is not terminal: a rescued job
+         * keeps its checkpoint. */
+        free(j->ckpt);
+        j->ckpt = NULL;
+        j->ckpt_len = 0;
+    }
 
     /* Note: this function never touches worker job lists. A job's resources are
      * freed only when the worker confirms with W_JOB_DONE (decision 11), so a
