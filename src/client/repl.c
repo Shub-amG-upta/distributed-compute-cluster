@@ -26,6 +26,9 @@
  *   IDLE        "client> " shown; typed lines run one at a time
  *   WAITING     a request was sent; waiting for the S_REPLY with that req_type
  *   LOGS        receiving S_LOG_DATA until S_LOG_END
+ *   FOLLOW      `logs -f`: output printed as it arrives, until the job ends
+ *               (footer) or the user presses Ctrl+C
+ *   FOLLOW_STOP Ctrl+C sent C_LOGS_STOP; waiting (max 3 s) for S_LOG_END
  * Lines typed while not IDLE are queued and run afterwards.
  */
 #include "repl.h"
@@ -52,8 +55,10 @@
 #define RECONNECT_PAUSE_MS   2000    /* between reconnect rounds */
 #define INBUF_BYTES          8192    /* longest line we accept from stdin */
 #define LINEQ_CAP            1024    /* typed-ahead lines waiting to run */
+#define STOP_TIMEOUT_MS      3000    /* after Ctrl+C in follow mode */
 
-typedef enum { ST_ASK_NAME, ST_HELLO_WAIT, ST_IDLE, ST_WAITING, ST_LOGS } state_t;
+typedef enum { ST_ASK_NAME, ST_HELLO_WAIT, ST_IDLE, ST_WAITING, ST_LOGS,
+               ST_FOLLOW, ST_FOLLOW_STOP } state_t;
 
 /* returned by functions that may decide the client should exit */
 enum { GO_ON = 0, GO_EXIT = 1 };
@@ -66,7 +71,9 @@ static int      g_sig[2] = { -1, -1 };
 
 static state_t  g_state;
 static uint16_t g_req_type;          /* WAITING/LOGS: the MSG_C_* in flight */
-static int64_t  g_deadline;          /* WAITING/LOGS/HELLO_WAIT: give-up time */
+static int64_t  g_deadline;          /* WAITING/LOGS/HELLO_WAIT/FOLLOW_STOP: give-up time */
+static uint32_t g_logs_job;          /* job of the logs request in flight */
+static bool     g_logs_follow;       /* ... and whether it was `logs -f` */
 
 static char     g_user[USERNAME_MAX];
 static bool     g_have_user;         /* logged in at least once: re-login automatically */
@@ -329,7 +336,8 @@ static int connection_lost(void)
 {
     ensure_line_start();
     out_str("[Client] Connection lost. Reconnecting...\n");
-    if (g_state == ST_WAITING || g_state == ST_LOGS)
+    if (g_state == ST_WAITING || g_state == ST_LOGS || g_state == ST_FOLLOW ||
+        g_state == ST_FOLLOW_STOP)
         out_str("[Client] Command interrupted by disconnect.\n");
     conn_close(&g_conn);
     g_connected = false;
@@ -409,8 +417,12 @@ static void on_frame(uint16_t type, const uint8_t *p, uint32_t len)
         if (r.text_len > 0 && r.text[r.text_len - 1] != '\n')
             out_str("\n");
         if (r.req_type == MSG_C_LOGS && r.status == REPLY_OK) {
-            g_state = ST_LOGS;
-            g_deadline = now() + REQUEST_TIMEOUT_MS;
+            if (g_logs_follow) {
+                g_state = ST_FOLLOW;               /* no timeout: a job may run for hours */
+            } else {
+                g_state = ST_LOGS;
+                g_deadline = now() + REQUEST_TIMEOUT_MS;
+            }
         } else {
             enter_idle();
         }
@@ -418,15 +430,18 @@ static void on_frame(uint16_t type, const uint8_t *p, uint32_t len)
     }
     case MSG_S_LOG_DATA: {
         m_log_data_t d;
-        if (g_state != ST_LOGS || msg_decode(type, p, len, &d) < 0)
+        /* In FOLLOW_STOP the user asked to stop: bytes still in flight are dropped. */
+        if ((g_state != ST_LOGS && g_state != ST_FOLLOW) || msg_decode(type, p, len, &d) < 0 ||
+            d.job_id != g_logs_job)
             return;
-        out_bytes((const char *)d.data, d.len);    /* raw job output, as it was printed */
+        out_bytes((const char *)d.data, d.len);    /* raw job output, written immediately */
         g_deadline = now() + REQUEST_TIMEOUT_MS;
         return;
     }
     case MSG_S_LOG_END: {
         m_log_end_t e;
-        if (g_state != ST_LOGS || msg_decode(type, p, len, &e) < 0)
+        if ((g_state != ST_LOGS && g_state != ST_FOLLOW && g_state != ST_FOLLOW_STOP) ||
+            msg_decode(type, p, len, &e) < 0 || e.job_id != g_logs_job)
             return;
         if (e.footer[0]) {
             ensure_line_start();
@@ -499,6 +514,8 @@ static int run_command(const char *line)
     g_state = ST_WAITING;
     g_req_type = type;
     g_deadline = now() + REQUEST_TIMEOUT_MS;
+    g_logs_job = c.id;
+    g_logs_follow = c.kind == CMD_LOGS && c.follow;
     if (send_msg(type, m) < 0)
         return connection_lost();
     return GO_ON;
@@ -548,7 +565,28 @@ static void on_deadline(void)
         ensure_line_start();
         out_str("[Client] No reply from scheduler (timeout).\n");
         enter_idle();
+    } else if (g_state == ST_FOLLOW_STOP) {
+        enter_idle();                              /* no S_LOG_END within 3 s: give up */
     }
+}
+
+/* Ctrl+C. At a prompt (decision 15): the terminal already threw the typed line
+ * away; show a fresh prompt. In follow mode (spec §3/§6): stop following but
+ * keep the client running. While any other request is in flight: ignored. */
+static int handle_ctrl_c(void)
+{
+    if (g_state == ST_IDLE || g_state == ST_ASK_NAME) {
+        out_str("\n");
+        show_prompt();
+    } else if (g_state == ST_FOLLOW) {
+        m_job_ref_t stop = { .job_id = g_logs_job };
+        out_str("\n");
+        g_state = ST_FOLLOW_STOP;
+        g_deadline = now() + STOP_TIMEOUT_MS;
+        if (send_msg(MSG_C_LOGS_STOP, &stop) < 0)
+            return connection_lost();
+    }
+    return GO_ON;
 }
 
 /* ------------------------------------------------------------------- loop */
@@ -593,7 +631,8 @@ int repl_run(const client_cfg_t *cfg)
             p[n++] = (struct pollfd){ .fd = STDIN_FILENO, .events = POLLIN };
         }
         int timeout = -1;                          /* idle: sleep until something happens */
-        if (g_state == ST_WAITING || g_state == ST_LOGS || g_state == ST_HELLO_WAIT) {
+        if (g_state == ST_WAITING || g_state == ST_LOGS || g_state == ST_HELLO_WAIT ||
+            g_state == ST_FOLLOW_STOP) {
             int64_t left = g_deadline - now();
             timeout = left > 0 ? (int)left : 0;
         }
@@ -607,14 +646,9 @@ int repl_run(const client_cfg_t *cfg)
             break;
         }
 
-        if (p[0].revents & POLLIN) {
-            if (drain_sig_pipe() && (g_state == ST_IDLE || g_state == ST_ASK_NAME)) {
-                /* Ctrl+C at a prompt (decision 15): the terminal already threw the
-                 * typed line away; show a fresh prompt. While a request is in
-                 * flight it is ignored (A5 uses it to stop `logs -f`). */
-                out_str("\n");
-                show_prompt();
-            }
+        if ((p[0].revents & POLLIN) && drain_sig_pipe()) {
+            if (handle_ctrl_c() == GO_EXIT)
+                break;
         }
         if (i_sock >= 0 && (p[i_sock].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
             if (on_socket_readable() == GO_EXIT)
@@ -626,7 +660,8 @@ int repl_run(const client_cfg_t *cfg)
         if (i_in >= 0 && (p[i_in].revents & (POLLIN | POLLHUP | POLLERR)))
             read_stdin();
 
-        if ((g_state == ST_WAITING || g_state == ST_LOGS) && now() >= g_deadline) {
+        if ((g_state == ST_WAITING || g_state == ST_LOGS || g_state == ST_FOLLOW_STOP) &&
+            now() >= g_deadline) {
             on_deadline();
         } else if (g_state == ST_HELLO_WAIT && now() >= g_deadline) {
             ensure_line_start();

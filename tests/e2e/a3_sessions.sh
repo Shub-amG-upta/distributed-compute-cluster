@@ -196,9 +196,11 @@ print("1025th:", m["status"], m["text"].decode().strip())
 ow.send(s, ow.MSG_C_LOGS, {"job_id": 7, "follow": 0})
 recv(); t, m = recv()
 print("logs-queued:", ow.type_name(t), m["footer"])
-ow.send(s, ow.MSG_C_LOGS, {"job_id": 7, "follow": 1})
-recv(); t, m = recv()
-print("logs-follow:", ow.type_name(t), m["footer"])
+ow.send(s, ow.MSG_C_LOGS, {"job_id": 7, "follow": 1})       # queued job: follow waits ...
+recv()
+ow.send(s, ow.MSG_C_LOGS_STOP, {"job_id": 7})                # ... until stopped (A5)
+t, m = recv()
+print("logs-follow:", ow.type_name(t), repr(m["footer"]))
 ow.send(s, ow.MSG_C_STATUS, {"job_id": 7}); t, m = recv()
 print("status-queued:", m["text"].decode().splitlines()[0])
 ow.send(s, ow.MSG_C_CANCEL, {"job_id": 1}); t, m = recv()
@@ -209,7 +211,7 @@ EOF
 check "1024 submits accepted with no workers" has /tmp/a3_full.txt "accepted: 1024"
 check "1025th -> QUEUE_FULL line" has /tmp/a3_full.txt "1025th: 2 [Client] Queue is full (1024 jobs); job not submitted."
 check "logs on a queued job -> (no output yet)" has /tmp/a3_full.txt "logs-queued: S_LOG_END (no output yet)"
-check "logs -f placeholder footer" has /tmp/a3_full.txt "logs-follow: S_LOG_END (follow mode arrives in A5)"
+check "logs -f on a queued job, then stop -> empty footer" has /tmp/a3_full.txt "logs-follow: S_LOG_END ''"
 check "status of a queued job" has /tmp/a3_full.txt "status-queued: [Job 7] Status: QUEUED"
 check_cancel "cancel a queued job -> OK" bash -c "grep -qE '^cancel-queued: 0 ' /tmp/a3_full.txt"
 check_cancel "cancelling frees a queue slot" has /tmp/a3_full.txt "after-cancel: 0 1025"

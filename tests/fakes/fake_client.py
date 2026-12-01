@@ -86,7 +86,9 @@ class Client:
             out("[fake_client] unexpected %s\n" % ow.type_name(f[0]))
 
     def request(self, t, d=None):
-        """Send one request and print its reply (and log data, for C_LOGS)."""
+        """Send one request and print its reply (and log data, for C_LOGS).
+        `logs N -f` waits for the footer however long the job runs; Ctrl+C sends
+        C_LOGS_STOP like the real client."""
         self.send(t, d)
         deadline = time.monotonic() + REQUEST_TIMEOUT
         while True:
@@ -100,7 +102,15 @@ class Client:
                 if text:
                     out(text if text.endswith("\n") else text + "\n")
                 if t == ow.MSG_C_LOGS and m["status"] == 0:
-                    self.read_logs(deadline)
+                    if d.get("follow"):
+                        try:
+                            self.read_logs(time.monotonic() + 24 * 3600)
+                        except KeyboardInterrupt:
+                            self.send(ow.MSG_C_LOGS_STOP, {"job_id": d["job_id"]})
+                            out("\n")
+                            self.read_logs(time.monotonic() + 3)
+                    else:
+                        self.read_logs(deadline)
                 return
             out("[fake_client] unexpected %s while waiting for a reply\n" % ow.type_name(ft))
 

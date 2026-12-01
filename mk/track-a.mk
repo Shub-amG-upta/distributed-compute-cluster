@@ -88,3 +88,12 @@ tests/unit/test_cmdparse: tests/unit/test_cmdparse.c tests/unit/check.h src/clie
 .PHONY: a4-client
 a4-client: all
 	bash tests/e2e/a4_client.sh
+
+# ---------------------------------------------------------------------------
+# A5 — streaming logs, `logs -f` (spec §6)
+# Follow subscriptions live in src/scheduler/logbuf.c; test_logbuf covers them.
+#   bash tests/e2e/a5_follow.sh     end-to-end test (~30 s)
+# ---------------------------------------------------------------------------
+.PHONY: a5-follow
+a5-follow: all
+	bash tests/e2e/a5_follow.sh
