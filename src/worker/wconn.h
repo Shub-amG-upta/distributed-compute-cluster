@@ -14,10 +14,13 @@
 #include <stdint.h>
 #include "wire.h"
 
-/* C1: fallback address only (UDP discovery arrives in C5).
- * Logs "Connecting to scheduler at %s:%u..." and connects with a 3 s timeout.
- * Returns 0 on success, -1 on failure (reason logged). */
-int  wconn_find_and_connect(void);
+/* Spec §2B startup sequence, also used on EVERY reconnect attempt (§2C):
+ * UDP discovery first (3 attempts x 2 s), then the command-line fallback.
+ * Logs each outcome, then "Connecting to scheduler at %s:%u..." and connects
+ * with a 3 s timeout. Returns 0 on success, -1 on failure (reason logged).
+ * at_startup: if discovery fails and there is no fallback, exit(1) (spec §2B);
+ * on a reconnect it just returns -1 and the caller retries. */
+int  wconn_find_and_connect(bool at_startup);
 
 /* Blocking registration on the fd from wconn_find_and_connect().
  * Waits at most 5 s for S_REGISTER_ACK. On success: our id is set in the log
@@ -42,5 +45,9 @@ void wconn_on_disconnect(void);
 
 /* Close without the "Lost connection" handling (used at shutdown). */
 void wconn_close(void);
+
+/* Blocking: write out everything queued, for at most timeout_ms. Used once, for
+ * the final W_BYE before exiting. Returns 0 if everything was sent. */
+int  wconn_flush_blocking(int timeout_ms);
 
 #endif

@@ -1,4 +1,5 @@
-/* 500 ms tick (spec §5A wall-clock + macOS memory, §5B output streaming).
+/* 500 ms tick (spec §5A wall-clock + macOS memory, §5B output streaming,
+ * §5D telemetry sampling, §14 migrate grace).
  *
  * Output tailing: the job writes into <dir>/output.log through its stdout/stderr.
  * The worker keeps its OWN read-only fd and an offset (out_off) and, every tick,
@@ -83,9 +84,14 @@ int64_t monitor_next_deadline(void)
     int64_t best = INT64_MAX;
     int it = 0;
     wjob_t *w;
-    while ((w = wjob_next(&it)) != NULL)
-        if (w->phase == WJ_RUNNING && !w->timed_out && w->req.time_s > 0 && w->deadline_ms < best)
+    while ((w = wjob_next(&it)) != NULL) {
+        if (w->phase != WJ_RUNNING)
+            continue;
+        if (!w->timed_out && w->req.time_s > 0 && w->deadline_ms < best)
             best = w->deadline_ms;
+        if (w->kill_deadline_ms > 0 && w->kill_deadline_ms < best)
+            best = w->kill_deadline_ms;    /* end of a migrate grace period */
+    }
     return best;
 }
 
@@ -94,7 +100,16 @@ void monitor_enforce_deadlines(int64_t now)
     int it = 0;
     wjob_t *w;
     while ((w = wjob_next(&it)) != NULL) {
-        if (w->phase != WJ_RUNNING || w->timed_out || w->req.time_s == 0 || now < w->deadline_ms)
+        if (w->phase != WJ_RUNNING)
+            continue;
+        /* Migrate grace over (spec §14): the job got SIGTERM 2 s ago and is
+         * still alive (it ignored or is slow to handle SIGTERM). */
+        if (w->kill_deadline_ms > 0 && now >= w->kill_deadline_ms) {
+            w->kill_deadline_ms = 0;
+            killpg(w->pid, SIGKILL);
+            log_line("Job %u did not exit after SIGTERM; sent SIGKILL", w->job_id);
+        }
+        if (w->timed_out || w->req.time_s == 0 || now < w->deadline_ms)
             continue;
         /* RLIMIT_CPU only counts CPU time, so a job that sleeps or waits never
          * reaches it. The worker therefore enforces wall-clock time itself.

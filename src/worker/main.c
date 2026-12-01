@@ -27,6 +27,7 @@
 #include <sys/sysctl.h>
 #endif
 
+#include "cache.h"
 #include "drain.h"
 #include "jobs.h"
 #include "log.h"
@@ -243,7 +244,9 @@ static void install_signals(void)
 
 static void shutdown_now(void)
 {
-    log_line("SIGTERM: shutting down");
+    /* Decision 16: SIGTERM = stop NOW (not graceful). The jobs die without
+     * reports; the scheduler sees the connection close and rescues them. */
+    log_line("SIGTERM: killing %d job(s) and exiting", wjob_count_active());
     jobs_kill_all_silently();           /* C4: kill + reap + clean up each job */
     wconn_close();
     exit(0);
@@ -295,14 +298,13 @@ static void wait_handling_signals(int ms)
     }
 }
 
-/* Connect and register, retrying every 2 s until it works. */
-static void connect_until_registered(void)
+/* Find the scheduler (discovery, then fallback), connect and register, retrying
+ * every 2 s until it works. Signals are still handled between attempts. */
+static void connect_until_registered(bool at_startup)
 {
     for (;;) {
-        if (wconn_find_and_connect() == 0 && wconn_register() >= 0)
+        if (wconn_find_and_connect(at_startup) == 0 && wconn_register() >= 0)
             break;
-        if (g_cfg.fallback_ip[0] == '\0')
-            exit(1);                    /* no address at all: nothing to retry (C5 adds discovery) */
         log_line("Retrying in %d s...", RECONNECT_DELAY_MS / 1000);
         wait_handling_signals(RECONNECT_DELAY_MS);
     }
@@ -312,8 +314,16 @@ static void connect_until_registered(void)
 
 static void handle_disconnect(void)
 {
+    if (drain_active()) {
+        /* We were leaving anyway: don't come back under a new id. The scheduler
+         * rescues the jobs we could not finish. */
+        log_line("Lost connection while draining; killing %d job(s) and exiting", wjob_count_active());
+        jobs_kill_all_silently();
+        wconn_close();
+        exit(1);
+    }
     wconn_on_disconnect();              /* log, kill jobs silently, forget our id */
-    connect_until_registered();         /* new registration => new worker id */
+    connect_until_registered(false);    /* rediscover; new registration => new worker id */
 }
 
 /* ======================= heartbeat ======================= */
@@ -338,7 +348,18 @@ static void send_heartbeat(void)
     memset(&hb, 0, sizeof hb);
     hb.cpu_load = cpu_load_percent();
     hb.njobs = (uint32_t)wjob_count_active();
-    hb.ntel = 0;                        /* C4 fills one telemetry entry per running job */
+    /* Spec §4C/§5D: one telemetry entry per RUNNING job, from the latest 500 ms
+     * sample (monitor_tick -> telemetry_sample). The scheduler stores it, and
+     * `status <id>` shows it. */
+    int it = 0;
+    wjob_t *w;
+    while ((w = wjob_next(&it)) != NULL && hb.ntel < MAX_JOBS_PER_WORKER) {
+        if (w->phase != WJ_RUNNING)
+            continue;
+        hb.tel[hb.ntel].job_id = w->job_id;
+        hb.tel[hb.ntel].t = w->tel;
+        hb.ntel++;
+    }
     wconn_send(MSG_W_HEARTBEAT, &hb);
 }
 
@@ -366,22 +387,21 @@ static int dispatch(uint16_t type, const uint8_t *p, uint32_t len)
         m_bin_begin_t m;
         if (msg_decode(type, p, len, &m) < 0)
             break;
-        log_line("received S_BIN_BEGIN %s (%llu bytes, sha256 %.8s...) (handled in C6)",
-                 m.name, (unsigned long long)m.size, m.hash);
+        cache_on_bin_begin(&m);
         return 0;
     }
     case MSG_S_BIN_CHUNK: {
         m_bin_chunk_t m;
         if (msg_decode(type, p, len, &m) < 0)
             break;
-        log_line("received S_BIN_CHUNK (%u bytes) (handled in C6)", m.len);
+        cache_on_bin_chunk(&m);
         return 0;
     }
     case MSG_S_BIN_END: {
         m_bin_end_t m;
         if (msg_decode(type, p, len, &m) < 0)
             break;
-        log_line("received S_BIN_END sha256 %.8s... (handled in C6)", m.hash);
+        cache_on_bin_end(&m);
         return 0;
     }
     case MSG_S_CKPT_PUT: {
@@ -447,12 +467,14 @@ static void print_status(void)
     int it = 0, n = 0;
     wjob_t *w;
     while ((w = wjob_next(&it)) != NULL) {
-        printf("Job %u %s pid %d cmd %s\n", w->job_id, phase_name(w->phase), (int)w->pid, w->req.cmd);
+        printf("Job %u %s pid %d cmd %s rss %lluKB peak %lluKB cpu %llums\n", w->job_id,
+               phase_name(w->phase), (int)w->pid, w->req.cmd, (unsigned long long)w->tel.rss_kb,
+               (unsigned long long)w->tel.peak_rss_kb, (unsigned long long)w->tel.cpu_ms);
         n++;
     }
     if (n == 0)
-        printf("no active jobs (worker %d, %s)\n", (int)wconn_worker_id(),
-               wconn_connected() ? "connected" : "not connected");
+        printf("no active jobs (worker %d, %s%s)\n", (int)wconn_worker_id(),
+               wconn_connected() ? "connected" : "not connected", drain_active() ? ", draining" : "");
     fflush(stdout);
 }
 
@@ -569,6 +591,7 @@ static void event_loop(void)
             handle_disconnect();
             continue;
         }
+        drain_check();                  /* draining, no jobs, everything sent => W_BYE, exit 0 */
 
         struct pollfd fds[3];
         int nfds = 0;
@@ -643,7 +666,15 @@ int main(int argc, char **argv)
     setup_identity();
     install_signals();
 
-    connect_until_registered();
+    /* The cache talks to the scheduler through wconn and wakes waiting jobs. */
+    cache_init(wconn_send, jobs_on_binary_stored);
+    const char *cd = cache_dir();
+    if (cd == NULL)
+        log_line("WARNING: cannot use the cache directory: %s", strerror(errno));
+    else
+        log_line("Cache: %s (limit %llu MB)", cd, (unsigned long long)(cache_limit_bytes() >> 20));
+
+    connect_until_registered(true);
     event_loop();
     return 0;
 }

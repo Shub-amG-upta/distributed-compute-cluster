@@ -21,6 +21,11 @@ fail() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
 check() { local name=$1; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
 has() { grep -qF -- "$2" "$1"; }          # has <file> <fixed string>
 hasnt() { ! grep -qF -- "$2" "$1"; }
+skip() { echo "SKIP  $*"; }
+# Cancel lives in Track B's B5. Until B5 is merged, sched_cancel is a placeholder
+# that answers "not implemented yet"; those checks are skipped, not failed.
+B5_CANCEL=1
+check_cancel() { if [ $B5_CANCEL = 1 ]; then check "$@"; else skip "$1 (needs Track B's B5 cancel)"; fi; }
 
 cleanup() {
     for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
@@ -128,12 +133,13 @@ check "mdot got none of kg's events" hasnt /tmp/a3_mdot.txt "Job 2"
 # ---------------------------------------------------------------- running status + cancel
 $FC --user lordz --wait 1 "submit hello -cores 1 -ram 64 -time 5 -prio 1" "sleep 0.8" "status 3" "cancel 3" \
     "sleep 0.5" "status 3" "cancel 3" >/tmp/a3_cancel.txt 2>&1
+grep -qF "[Client] Error: not implemented yet." /tmp/a3_cancel.txt && B5_CANCEL=0
 check "status of a running job -> RUNNING layout" has /tmp/a3_cancel.txt "Job 3 [RUNNING]"
 check "running status shows the worker" has /tmp/a3_cancel.txt "[Job 3] Assigned to: Worker 1001"
-check "cancel running job -> event" has /tmp/a3_cancel.txt "[Event] Job 3 RUNNING -> CANCELLED (requested by lordz)."
-check "status after cancel -> CANCELLED" has /tmp/a3_cancel.txt "Job 3 [CANCELLED]"
-check "second cancel -> error line" has /tmp/a3_cancel.txt "[Client] Error: Job 3"
-check "worker received S_KILL_JOB" wait_for /tmp/a3_w1.log "<- S_KILL_JOB job=3" 3
+check_cancel "cancel running job -> event" has /tmp/a3_cancel.txt "[Event] Job 3 RUNNING -> CANCELLED (requested by lordz)."
+check_cancel "status after cancel -> CANCELLED" has /tmp/a3_cancel.txt "Job 3 [CANCELLED]"
+check_cancel "second cancel -> error line" has /tmp/a3_cancel.txt "[Client] Error: Job 3"
+check_cancel "worker received S_KILL_JOB" wait_for /tmp/a3_w1.log "<- S_KILL_JOB job=3" 3
 
 # ---------------------------------------------------------------- validation errors
 touch /tmp/a3_readable.bin
@@ -190,9 +196,11 @@ print("1025th:", m["status"], m["text"].decode().strip())
 ow.send(s, ow.MSG_C_LOGS, {"job_id": 7, "follow": 0})
 recv(); t, m = recv()
 print("logs-queued:", ow.type_name(t), m["footer"])
-ow.send(s, ow.MSG_C_LOGS, {"job_id": 7, "follow": 1})
-recv(); t, m = recv()
-print("logs-follow:", ow.type_name(t), m["footer"])
+ow.send(s, ow.MSG_C_LOGS, {"job_id": 7, "follow": 1})       # queued job: follow waits ...
+recv()
+ow.send(s, ow.MSG_C_LOGS_STOP, {"job_id": 7})                # ... until stopped (A5)
+t, m = recv()
+print("logs-follow:", ow.type_name(t), repr(m["footer"]))
 ow.send(s, ow.MSG_C_STATUS, {"job_id": 7}); t, m = recv()
 print("status-queued:", m["text"].decode().splitlines()[0])
 ow.send(s, ow.MSG_C_CANCEL, {"job_id": 1}); t, m = recv()
@@ -203,10 +211,10 @@ EOF
 check "1024 submits accepted with no workers" has /tmp/a3_full.txt "accepted: 1024"
 check "1025th -> QUEUE_FULL line" has /tmp/a3_full.txt "1025th: 2 [Client] Queue is full (1024 jobs); job not submitted."
 check "logs on a queued job -> (no output yet)" has /tmp/a3_full.txt "logs-queued: S_LOG_END (no output yet)"
-check "logs -f placeholder footer" has /tmp/a3_full.txt "logs-follow: S_LOG_END (follow mode arrives in A5)"
+check "logs -f on a queued job, then stop -> empty footer" has /tmp/a3_full.txt "logs-follow: S_LOG_END ''"
 check "status of a queued job" has /tmp/a3_full.txt "status-queued: [Job 7] Status: QUEUED"
-check "cancel a queued job -> OK" bash -c "grep -qE '^cancel-queued: 0 ' /tmp/a3_full.txt"
-check "cancelling frees a queue slot" has /tmp/a3_full.txt "after-cancel: 0 1025"
+check_cancel "cancel a queued job -> OK" bash -c "grep -qE '^cancel-queued: 0 ' /tmp/a3_full.txt"
+check_cancel "cancelling frees a queue slot" has /tmp/a3_full.txt "after-cancel: 0 1025"
 check "scheduler alive after part 2" kill -0 "$SCHED"
 stop_scheduler
 
