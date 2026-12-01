@@ -16,6 +16,7 @@ PY=${PYTHON:-python3}
 make worker progs >/dev/null || { echo "FAIL  make worker progs"; exit 1; }
 
 T=$(mktemp -d /tmp/osn_c3.XXXXXX)
+export OSN_CACHE_DIR="$T/cache"    # a private cache: never the repo's ./cache
 if [ "$(id -u)" -eq 0 ]; then
     # jobs run as nobody, who usually can't enter your home directory
     chmod 755 "$T"; mkdir -m 755 "$T/bin"; cp tests/bin/* "$T/bin/"; chmod 755 "$T"/bin/*

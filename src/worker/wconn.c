@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "wconn.h"
+#include "cache.h"
 #include "discovery.h"
 #include "jobs.h"
 #include "log.h"
@@ -164,12 +165,9 @@ int32_t wconn_register(void)
              (int)id, g_cfg.cores, g_cfg.ram_mb, g_cfg.gpus);
     log_line("Heartbeat active. Waiting for jobs...");
 
-    /* Spec §13: after (re)registering, tell the scheduler which binaries we have
-     * cached. The cache arrives in C6; until then the list is empty. */
-    m_cache_inv_t *inv = xcalloc(1, sizeof *inv);   /* ~66 KB: too big for the stack */
-    inv->n = 0;
-    wconn_send(MSG_W_CACHE_INV, inv);
-    free(inv);
+    /* Spec §13: "A worker restarts: once it reconnects, it scans its cache folder
+     * and tells the scheduler" which binaries it has (W_CACHE_INV). */
+    cache_send_inventory();
     return id;
 }
 
@@ -236,6 +234,7 @@ void wconn_on_disconnect(void)
      * elsewhere. Letting them keep running would make them run twice, so they
      * die here, and we do NOT report them (decision 7). */
     jobs_kill_all_silently();
+    cache_abort_transfer();             /* a half-received binary is useless now */
     wconn_close();
     log_set_worker_id(-1);              /* back to "[WORKER]" until a new id */
 }

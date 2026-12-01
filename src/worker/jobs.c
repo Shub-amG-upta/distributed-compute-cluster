@@ -93,7 +93,8 @@ static void start_or_wait_for_binary(wjob_t *w)
     char path[OSN_PATH_MAX];
     if (cache_lookup(w->req.hash, path, sizeof path) == 0) {
         strlcpy_osn(w->cache_path, path, sizeof w->cache_path);
-        launch(w, w->cache_path);           /* C6 also marks it used (LRU) */
+        cache_mark_used(w->cache_path);     /* LRU: a job starting from it = a use */
+        launch(w, w->cache_path);           /* sandbox copies it into the job dir */
         return;
     }
     /* Not in the cache (never sent, evicted, or deleted by hand). The scheduler
@@ -116,6 +117,13 @@ void jobs_on_start(const m_start_job_t *s)
              * have arrived just before it. Try again with the new request. */
             w->req = *s;
             start_or_wait_for_binary(w);
+            return;
+        }
+        if (w->started_on_arrival && w->req.attempt == s->attempt) {
+            /* §7.6 cache miss: the scheduler sends the binary, THEN S_START_JOB
+             * again. We already started the job when the binary arrived. */
+            w->started_on_arrival = false;
+            log_line("Job %u already started when its binary arrived", s->job_id);
             return;
         }
         /* Never run the same job twice on one worker. */
@@ -159,6 +167,19 @@ static void kill_pending(wjob_t *w, kill_reason_t r)
     wconn_send(MSG_W_JOB_DONE, &d);
     log_line("Job %u killed (%s) before it started", w->job_id, kill_word(r));
     wjob_free(w);
+}
+
+void jobs_on_binary_stored(const char *hash)
+{
+    int it = 0;
+    wjob_t *w;
+    while ((w = wjob_next(&it)) != NULL) {
+        if (w->phase != WJ_PENDING_BIN || strcmp(w->req.hash, hash) != 0)
+            continue;
+        log_line("Job %u: binary %.8s... arrived, starting", w->job_id, hash);
+        w->started_on_arrival = true;
+        start_or_wait_for_binary(w);
+    }
 }
 
 void jobs_on_kill(const m_kill_job_t *k)

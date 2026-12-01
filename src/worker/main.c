@@ -27,6 +27,7 @@
 #include <sys/sysctl.h>
 #endif
 
+#include "cache.h"
 #include "drain.h"
 #include "jobs.h"
 #include "log.h"
@@ -386,22 +387,21 @@ static int dispatch(uint16_t type, const uint8_t *p, uint32_t len)
         m_bin_begin_t m;
         if (msg_decode(type, p, len, &m) < 0)
             break;
-        log_line("received S_BIN_BEGIN %s (%llu bytes, sha256 %.8s...) (handled in C6)",
-                 m.name, (unsigned long long)m.size, m.hash);
+        cache_on_bin_begin(&m);
         return 0;
     }
     case MSG_S_BIN_CHUNK: {
         m_bin_chunk_t m;
         if (msg_decode(type, p, len, &m) < 0)
             break;
-        log_line("received S_BIN_CHUNK (%u bytes) (handled in C6)", m.len);
+        cache_on_bin_chunk(&m);
         return 0;
     }
     case MSG_S_BIN_END: {
         m_bin_end_t m;
         if (msg_decode(type, p, len, &m) < 0)
             break;
-        log_line("received S_BIN_END sha256 %.8s... (handled in C6)", m.hash);
+        cache_on_bin_end(&m);
         return 0;
     }
     case MSG_S_CKPT_PUT: {
@@ -665,6 +665,14 @@ int main(int argc, char **argv)
     clamp_capacity();
     setup_identity();
     install_signals();
+
+    /* The cache talks to the scheduler through wconn and wakes waiting jobs. */
+    cache_init(wconn_send, jobs_on_binary_stored);
+    const char *cd = cache_dir();
+    if (cd == NULL)
+        log_line("WARNING: cannot use the cache directory: %s", strerror(errno));
+    else
+        log_line("Cache: %s (limit %llu MB)", cd, (unsigned long long)(cache_limit_bytes() >> 20));
 
     connect_until_registered(true);
     event_loop();

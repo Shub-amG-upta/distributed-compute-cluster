@@ -22,6 +22,7 @@ if [ ! -x ./worker ]; then
 fi
 
 T=$(mktemp -d /tmp/osn_c1.XXXXXX)
+export OSN_CACHE_DIR="$T/cache"    # a private cache: never the repo's ./cache
 SPID=""; WPID=""; S2PID=""; W2PID=""
 cleanup() {
     exec 3>&- 4>&- 2>/dev/null
