@@ -156,14 +156,19 @@ void fault_check(int64_t now)
             missed = (uint32_t)((elapsed - HB_GRACE_MS) / HEARTBEAT_MS);
         w->missed = missed;
 
+        /* Two independent checks, SUSPECTED first. If one tick sees several
+         * misses at once (a delayed tick, a laptop waking from sleep), the
+         * worker still goes ALIVE -> SUSPECTED -> DEAD and owners get both
+         * warnings in the spec's order. Normal ticks behave as before. */
+        if (w->state == W_ALIVE && missed >= MISSED_TO_SUSPECT) {
+            core_worker_set_state(w, W_SUSPECTED,
+                                  missed == 1 ? "1 missed heartbeat" : "missed heartbeats");
+            warn_owners(w, WARN_SUSPECTED);
+        }
         if (missed >= MISSED_TO_DEAD) {
             /* Also for DRAINING: going silent while draining is a real
              * failure, so its jobs are rescued. */
             declare_dead(w, missed);
-        } else if (w->state == W_ALIVE && missed >= MISSED_TO_SUSPECT) {
-            core_worker_set_state(w, W_SUSPECTED,
-                                  missed == 1 ? "1 missed heartbeat" : "missed heartbeats");
-            warn_owners(w, WARN_SUSPECTED);
         }
     }
 }

@@ -231,6 +231,24 @@ static void test_kill_in_flight_when_worker_dies(void)
     CHECK(out_stub_find_event("Job 1 stopped on Worker 1001 and moved back to QUEUED") >= 0);
 }
 
+static void test_jump_emits_suspected_then_dead(void)
+{
+    reset(ALGO_FIFO);
+    worker_t *w = add_worker(2, 1024, 0);
+    submit_job((bt_job_t){ .user = "lordz" });
+    tick_at(0, true);                           /* last heartbeat at 0 */
+    capture_begin();
+    t_now = 7000;
+    sched_tick(7000);                           /* one tick, 3 misses at once */
+    const char *log = capture_end();
+    EQ(w->state, W_DEAD);
+    int s_ev = out_stub_find_event("WARNING: Worker 1001 SUSPECTED (missed heartbeat).");
+    int d_ev = out_stub_find_event("WARNING: Worker 1001 DEAD.");
+    CHECK(s_ev >= 0 && d_ev >= 0 && s_ev < d_ev);
+    CHECK(strstr(log, "Worker 1001 ALIVE -> SUSPECTED") != NULL);
+    CHECK(strstr(log, "Worker 1001 SUSPECTED -> DEAD") != NULL);
+}
+
 int main(void)
 {
     log_set_component("SCHEDULER");
@@ -240,6 +258,7 @@ int main(void)
     test_draining();
     test_conn_closed_not_draining();
     test_kill_in_flight_when_worker_dies();
+    test_jump_emits_suspected_then_dead();
     sched_init(ALGO_FIFO);
     return CHECK_SUMMARY();
 }
