@@ -27,6 +27,14 @@ void choose_reset(void)
     memset(g_misses, 0, sizeof g_misses);
 }
 
+/* The 3-miss limit is per placement: a job that moves to another worker
+ * (migrate, preempt, rescue) gets a fresh count there. */
+void choose_job_placed(uint32_t job_id)
+{
+    if (job_id <= MAX_JOBS)
+        g_misses[job_id] = 0;
+}
+
 /* ======================================================================
  * The tiebreak
  * ====================================================================== */
@@ -235,10 +243,14 @@ void sched_worker_cache_miss(int32_t wid, uint32_t job_id, const char *hash)
 
     /* Our belief was wrong: forget it, whatever happens to the job. */
     worker_remove_hash(w, hash);
-    log_line("Worker %d is missing %.8s... for Job %u; re-sending", wid, hash, job_id);
+    log_line("Worker %d reports cache miss %.8s... for Job %u", wid, hash, job_id);
 
-    /* Only act for a job this worker still holds and that is still running. */
-    if (j == NULL || j->state != JOB_RUNNING || !core_worker_has_job(w, job_id))
+    /* Only act for a job this worker still holds and that is still running.
+     * If a kill is pending (migrate / preempt), the kill already decides what
+     * happens to the job: re-sending START_JOB would start a process we are
+     * about to kill. */
+    if (j == NULL || j->state != JOB_RUNNING || !core_worker_has_job(w, job_id) ||
+        j->kill_pending)
         return;
 
     if (++g_misses[job_id] >= MAX_CACHE_MISSES) {
@@ -259,6 +271,8 @@ void sched_worker_cache_miss(int32_t wid, uint32_t job_id, const char *hash)
     /* Retry: has_binary = false makes Track A send BIN_BEGIN/CHUNK/END and
      * then START_JOB again on the same connection. Spec 13: a missing file
      * does NOT count as a failed attempt, so job->attempt is untouched. */
+    log_line("Re-sending %.8s... to Worker %d for Job %u (miss %u of %d)",
+             hash, wid, job_id, (unsigned)g_misses[job_id], MAX_CACHE_MISSES);
     out_start_job(wid, j, false);
     /* The binary is now queued ahead of the new START_JOB (TCP keeps order),
      * so believe it is there again for the next job using it. */

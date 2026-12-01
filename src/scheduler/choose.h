@@ -6,6 +6,7 @@
 #include "sched_api.h"
 
 void      choose_reset(void);       /* called by sched_init: forget per-job miss counts */
+void      choose_job_placed(uint32_t job_id); /* new placement: its cache-miss count restarts */
 /* Pick one of cands[0..n-1] (all already qualify). why receives
  * "<runner-up id>: <reason>", or "" when n == 1. */
 worker_t *choose_worker(job_t *j, worker_t **cands, int n, char *why, size_t whylen);

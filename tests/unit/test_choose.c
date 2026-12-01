@@ -406,6 +406,53 @@ static void test_optimistic_add(void)
     CHECK(out_stub_starts[1].has_binary);       /* second, same pass: "cached" */
 }
 
+static void test_miss_while_kill_pending(void)
+{
+    reset(ALGO_FIFO);
+    worker_t *w = add_worker(4);
+    worker_add_hash(w, HASH_X);
+    uint32_t j = submit_bin("/x/hello", HASH_X, 1);
+    tick(0);
+    char msg[256];
+    EQ(sched_migrate(j, "legz", msg, sizeof msg), 0);
+
+    int starts = out_stub_nstarts;
+    sched_worker_cache_miss(w->id, j, HASH_X);
+    EQ(out_stub_nstarts, starts);               /* not re-sent */
+    CHECK(!worker_has_hash(w, HASH_X));         /* belief still corrected */
+    CHECK(sched_job(j)->kill_pending);          /* the kill still decides */
+    EQ(sched_job(j)->kill_reason, KILL_MIGRATE);
+
+    /* The miss was not counted: after the migration, 2 more misses still
+     * re-send (a counted miss would make the 2nd one give up). */
+    done(w->id, j, RESULT_KILLED);
+    EQ(sched_job(j)->state, JOB_QUEUED);
+    tick(1);
+    sched_worker_cache_miss(w->id, j, HASH_X);
+    sched_worker_cache_miss(w->id, j, HASH_X);
+    EQ(sched_job(j)->state, JOB_RUNNING);
+}
+
+static void test_miss_count_per_placement(void)
+{
+    reset(ALGO_FIFO);
+    worker_t *w = add_worker(4);
+    uint32_t j = submit_bin("/x/hello", HASH_X, 1);
+    tick(0);
+    sched_worker_cache_miss(w->id, j, HASH_X);
+    sched_worker_cache_miss(w->id, j, HASH_X);   /* 2 misses here */
+    char msg[256];
+    EQ(sched_migrate(j, "legz", msg, sizeof msg), 0);
+    done(w->id, j, RESULT_KILLED);
+    tick(1);                                     /* placed again */
+    EQ(sched_job(j)->state, JOB_RUNNING);
+    sched_worker_cache_miss(w->id, j, HASH_X);
+    sched_worker_cache_miss(w->id, j, HASH_X);   /* 2 more: fresh count */
+    EQ(sched_job(j)->state, JOB_RUNNING);
+    sched_worker_cache_miss(w->id, j, HASH_X);   /* 3rd of this placement */
+    EQ(sched_job(j)->state, JOB_FAILED);
+}
+
 static void test_choose_direct_edges(void)
 {
     reset(ALGO_FIFO);
@@ -435,6 +482,8 @@ int main(void)
     test_cache_miss();
     test_stale_miss();
     test_optimistic_add();
+    test_miss_while_kill_pending();
+    test_miss_count_per_placement();
     test_choose_direct_edges();
     sched_init(ALGO_FIFO);
     return CHECK_SUMMARY();

@@ -1,5 +1,6 @@
 /* test_preempt.c — B7: preemption victims, hold, reservation (spec 10). */
 #include "btest.h"
+#include "preempt.h"
 
 static bt_job_t victim(const char *user, uint32_t cores, uint32_t prio)
 {
@@ -201,6 +202,59 @@ static void test_worker_dies_during_preemption(void)
     CHECK(sched_job(a)->preempt_hold);                      /* holder hasn't started */
 }
 
+static void test_reservation_dropped_on_drain(void)
+{
+    /* Two 4-core workers, one preemptible 4-core job on each. */
+    reset(ALGO_PRIORITY);
+    worker_t *w1 = add_worker(4, 4096, 0);
+    uint32_t v1 = submit_job(victim("mdot", 4, 3));
+    tick_at(0, true);
+    worker_t *w2 = add_worker(4, 4096, 0);
+    uint32_t v2 = submit_job(victim("mdot", 4, 3));
+    tick_at(10, true);
+    EQ(sched_job(v1)->worker_id, 1001);
+    EQ(sched_job(v2)->worker_id, 1002);
+
+    uint32_t h = submit_job((bt_job_t){ .user = "lordz", .cores = 4, .prio = 1 });
+    tick_at(1000, true);
+    EQ(out_stub_nkills, 1);
+    EQ(out_stub_kills[0].wid, 1001);
+    EQ(w1->reserved_for_job, h);
+
+    /* 1001 drains, confirms the victim's death, then leaves. */
+    sched_worker_draining(w1->id);
+    EQ(w1->reserved_for_job, 0);                            /* dropped at once */
+    report_done(w1->id, v1, RESULT_KILLED, END_PREEMPTED);
+    sched_worker_conn_closed(w1->id);
+    EQ(w1->state, W_GONE);
+    CHECK(sched_job(v1)->preempt_hold);                     /* still held: correct */
+
+    for (int i = 1; i <= 3; i++)
+        tick_at(1000 + 100 * i, true);
+    EQ(out_stub_nkills, 2);                                 /* a new plan ... */
+    EQ(out_stub_kills[1].wid, 1002);                        /* ... on 1002 */
+    EQ(out_stub_kills[1].job_id, v2);
+    EQ(w2->reserved_for_job, h);
+}
+
+static void test_try_ignores_reservation_on_dead_worker(void)
+{
+    /* Safety net: even if a reservation were left on a non-ALIVE worker,
+     * preempt_try must still plan elsewhere. */
+    reset(ALGO_PRIORITY);
+    worker_t *w1 = add_worker(4, 4096, 0);
+    add_worker(4, 4096, 0);
+    submit_job(victim("mdot", 4, 3));
+    tick_at(0, true);
+    submit_job(victim("mdot", 4, 3));
+    tick_at(10, true);
+    uint32_t h = submit_job((bt_job_t){ .user = "lordz", .cores = 4, .prio = 1 });
+    w1->state = W_DRAINING;                                 /* bypass core on purpose */
+    w1->reserved_for_job = h;
+    CHECK(preempt_try(sched_job(h), 1000));
+    EQ(out_stub_kills[out_stub_nkills - 1].wid, 1002);
+}
+
 int main(void)
 {
     log_set_component("SCHEDULER");
@@ -212,6 +266,8 @@ int main(void)
     test_holder_cancelled();
     test_fifo_stops_after_preempt();
     test_worker_dies_during_preemption();
+    test_reservation_dropped_on_drain();
+    test_try_ignores_reservation_on_dead_worker();
     sched_init(ALGO_FIFO);
     return CHECK_SUMMARY();
 }

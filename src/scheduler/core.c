@@ -229,8 +229,17 @@ int core_job_set_state(job_t *j, job_state_t to, int flags, const char *reason)
     /* Delta update: +1 entering {QUEUED, WAITING}, -1 leaving, 0 moving inside. */
     g_admitted += in_admitted(to) - in_admitted(from);
 
-    if (job_state_is_terminal(to))
+    if (job_state_is_terminal(to)) {
         j->end_ms = core_now();
+        /* A final job never runs again, so its checkpoint bytes are dead
+         * weight (up to CKPT_MAX_BYTES per job, for every finished job).
+         * Free them, but keep ckpt_seq and ckpt_ms so `status` can still show
+         * which checkpoint it reached. LOST is not terminal: a rescued job
+         * keeps its checkpoint. */
+        free(j->ckpt);
+        j->ckpt = NULL;
+        j->ckpt_len = 0;
+    }
 
     /* Note: this function never touches worker job lists. A job's resources are
      * freed only when the worker confirms with W_JOB_DONE (decision 11), so a
@@ -289,6 +298,14 @@ int core_worker_set_state(worker_t *w, worker_state_t to, const char *reason)
     }
 
     w->state = to;
+
+    /* A worker that is DRAINING, GONE or DEAD never takes a new job again, so
+     * a preemption reservation on it can never be used. Clearing it here, the
+     * single point every worker transition passes through, covers drain,
+     * clean exit and death alike; otherwise the priority-1 job would wait
+     * forever for a worker that will not take it. */
+    if (to == W_DRAINING || to == W_GONE || to == W_DEAD)
+        w->reserved_for_job = 0;
 
     if (reason != NULL)
         log_line("Worker %d %s -> %s (%s)", w->id,
