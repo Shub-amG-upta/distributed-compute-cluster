@@ -22,3 +22,19 @@ tests/unit/test_pass: tests/unit/test_pass.c $(TRACKB_SRC) tests/stubs/out_stub.
 UNIT_TESTS += tests/unit/test_choose
 tests/unit/test_choose: tests/unit/test_choose.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
 	$(CC) $(CFLAGS) -o $@ $^
+
+UNIT_TESTS += tests/unit/test_fault
+tests/unit/test_fault: tests/unit/test_fault.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
+
+UNIT_TESTS += tests/unit/test_control
+tests/unit/test_control: tests/unit/test_control.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
+
+UNIT_TESTS += tests/unit/test_quota
+tests/unit/test_quota: tests/unit/test_quota.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
+
+UNIT_TESTS += tests/unit/test_preempt
+tests/unit/test_preempt: tests/unit/test_preempt.c $(TRACKB_SRC) tests/stubs/out_stub.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ $^
