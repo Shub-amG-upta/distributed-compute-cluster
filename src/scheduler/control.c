@@ -192,6 +192,11 @@ void sched_job_checkpoint(int32_t wid, uint32_t job_id, const uint8_t *data, uin
      * A late checkpoint from a worker that lost the job is ignored. */
     if (w == NULL || j == NULL || !core_worker_has_job(w, job_id))
         return;
+    /* A final job never runs again (e.g. migrate, then cancel: the job's last
+     * checkpoint still arrives before W_JOB_DONE). Storing it would allocate
+     * memory on a finished job that nothing ever frees. */
+    if (job_state_is_terminal(j->state))
+        return;
     if (len > CKPT_MAX_BYTES) {
         log_line("Job %u checkpoint too large (%u bytes), ignored", job_id, len);
         return;
