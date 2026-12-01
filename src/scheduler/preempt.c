@@ -112,11 +112,13 @@ bool preempt_try(job_t *j, int64_t now)
         return false;   /* decision 1: only jobs submitted with -prio 1 */
 
     /* A preemption for this job is already in flight (victims still dying):
-     * don't kill more on every pass. */
+     * don't kill more on every pass. Only a reservation on an ALIVE worker
+     * counts: one left on a worker that can no longer take jobs must never
+     * block this job forever (safety net; core.c clears those anyway). */
     int nw = sched_worker_count();
     for (int i = 0; i < nw; i++) {
         worker_t *w = sched_worker_at(i);
-        if (w != NULL && w->reserved_for_job == j->id)
+        if (w != NULL && w->reserved_for_job == j->id && w->state == W_ALIVE)
             return false;
     }
 

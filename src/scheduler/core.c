@@ -290,6 +290,14 @@ int core_worker_set_state(worker_t *w, worker_state_t to, const char *reason)
 
     w->state = to;
 
+    /* A worker that is DRAINING, GONE or DEAD never takes a new job again, so
+     * a preemption reservation on it can never be used. Clearing it here, the
+     * single point every worker transition passes through, covers drain,
+     * clean exit and death alike; otherwise the priority-1 job would wait
+     * forever for a worker that will not take it. */
+    if (to == W_DRAINING || to == W_GONE || to == W_DEAD)
+        w->reserved_for_job = 0;
+
     if (reason != NULL)
         log_line("Worker %d %s -> %s (%s)", w->id,
                  worker_state_name(from), worker_state_name(to), reason);

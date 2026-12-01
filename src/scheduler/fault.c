@@ -132,7 +132,6 @@ static void declare_dead(worker_t *w, uint32_t missed)
         out_disconnect_worker(w->id);
         w->conn_open = false;
     }
-    w->reserved_for_job = 0;               /* its preemption reservation is void */
     worker_clear_hashes(w);                /* never used again: free the memory */
     fault_rescue_worker(w);
 }
