@@ -333,7 +333,6 @@ void sched_job_done(int32_t wid, const m_job_done_t *d)
         j->tel.peak_rss_kb = d->peak_rss_kb;     /* spec 5D: finished job shows peak */
     j->tel.cpu_ms = d->cpu_ms;
     j->tel.rss_kb = 0;                           /* not running any more */
-    store_diagnosis(j, d);
 
     /* Spec 9: a DRAINING worker that has finished its last job and already
      * closed its connection has left cleanly. Nothing to rescue. */
@@ -342,11 +341,18 @@ void sched_job_done(int32_t wid, const m_job_done_t *d)
 
     if (job_state_is_terminal(j->state)) {
         /* Already final, e.g. CANCELLED while running: the state, log and
-         * event happened at cancel time. We only needed the resources back. */
+         * event happened at cancel time. We only needed the resources back.
+         * The diagnosis set then ("Cancelled by mdot", "Binary could not be
+         * delivered ...") is the real reason, so the worker's "Killed" must
+         * not overwrite it. */
         j->kill_pending = false;
         pass_request();
         return;
     }
+
+    /* From here the worker's text is the reason. Store it before the kill
+     * branch: control_on_killed_job_done may print j->diagnosis. */
+    store_diagnosis(j, d);
 
     if (j->kill_pending) {
         /* We asked for this kill (migrate / preempt): B5/B7 decide what

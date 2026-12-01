@@ -1,5 +1,6 @@
 /* test_control.c — B5: cancel, migrate, checkpoint store. */
 #include "btest.h"
+#include "choose.h"
 
 static void put_ckpt(worker_t *w, uint32_t j, const char *text)
 {
@@ -193,6 +194,38 @@ static void test_checkpoint_store(void)
     EQ(sched_job(j)->ckpt_seq, 1);
 }
 
+static void test_cancel_diagnosis_survives_done(void)
+{
+    reset(ALGO_FIFO);
+    worker_t *w = add_worker(2, 1024, 0);
+    uint32_t j = submit_job((bt_job_t){ .user = "lordz" });
+    tick_at(0, true);
+    char msg[256];
+    EQ(sched_cancel(j, "mdot", msg, sizeof msg), 0);
+    report_done(w->id, j, RESULT_KILLED, END_CANCELLED);   /* diagnosis "Killed" */
+    CHECK_EQ_STR(sched_job(j)->diagnosis, "Cancelled by mdot");
+    EQ(sched_job(j)->end_reason, END_CANCELLED);            /* real outcome still stored */
+
+    /* B3's 3rd-miss failure keeps its reason too. */
+    reset(ALGO_FIFO);
+    w = add_worker(2, 1024, 0);
+    worker_add_hash(w, "4444444444444444444444444444444444444444444444444444444444444444");
+    job_spec_t s;
+    memset(&s, 0, sizeof s);
+    strlcpy_osn(s.path, "/x/hello", sizeof s.path);
+    strlcpy_osn(s.hash, "4444444444444444444444444444444444444444444444444444444444444444", sizeof s.hash);
+    s.cores = 1; s.ram_mb = 64; s.time_s = 10; s.prio = 2;
+    uint32_t id = 0;
+    char err[64];
+    sched_submit(&s, "kg", &id, err, sizeof err);
+    tick_at(0, true);
+    for (int i = 0; i < 3; i++)
+        sched_worker_cache_miss(w->id, id, s.hash);
+    EQ(st(id), JOB_FAILED);
+    report_done(w->id, id, RESULT_KILLED, END_CANCELLED);
+    CHECK_EQ_STR(sched_job(id)->diagnosis, "Binary could not be delivered (3 cache misses)");
+}
+
 int main(void)
 {
     log_set_component("SCHEDULER");
@@ -201,6 +234,7 @@ int main(void)
     test_migrate_with_checkpoints();
     test_migrate_edges();
     test_checkpoint_store();
+    test_cancel_diagnosis_survives_done();
     sched_init(ALGO_FIFO);
     return CHECK_SUMMARY();
 }
