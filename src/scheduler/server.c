@@ -36,6 +36,8 @@
 #include <unistd.h>
 
 #include "clients.h"
+#include "cron.h"
+#include "deps.h"
 #include "discovery.h"
 #include "log.h"
 #include "logbuf.h"
@@ -417,6 +419,7 @@ static void handle_readable(slot_t *s)
             return;
         }
         dispatch(s, type, payload, len);
+        deps_drain();                   /* dependents of jobs this frame finished (A7) */
         if (!slot_alive(s, id))
             return;                     /* the frame (or a callback) closed it */
     }
@@ -543,6 +546,8 @@ static bool drain_signal_pipe(void)
 static void server_on_tick(int64_t now)
 {
     sched_tick(now);                    /* heartbeat timeouts + scheduling pass (Track B) */
+    deps_drain();                       /* e.g. a job that failed after a worker died */
+    cron_tick(now);                     /* -every templates whose time has come (A7) */
 }
 
 /* Raise the soft fd limit a little so the 1024-entry table can actually be

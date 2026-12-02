@@ -37,6 +37,8 @@ int server_send(int conn_id, uint16_t type, const void *msg)
     return 0;
 }
 size_t server_pending(int conn_id) { return conn_id >= 0 && conn_id < 8 ? g_pending[conn_id] : 0; }
+/* logbuf.c's out_job_state_changed also calls deps.c (A7): not under test here */
+void deps_on_job_state(const job_t *job, job_state_t from, job_state_t to) { (void)job; (void)from; (void)to; }
 
 static int count_to(int conn, uint16_t type)
 {

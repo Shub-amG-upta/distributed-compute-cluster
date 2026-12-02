@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "deps.h"
 #include "msg.h"
 #include "names.h"
 #include "protocol.h"
@@ -275,8 +276,11 @@ void logbuf_on_job_state(const job_t *job, job_state_t from, job_state_t to)
     }
 }
 
-/* Part 2 of sched_api.h: Track B calls this after EVERY job state change. */
+/* Part 2 of sched_api.h: Track B calls this after EVERY job state change.
+ * Logs first (a finished job's followers get their footer), then dependencies
+ * (jobs waiting on it are released or cancelled, A7). */
 void out_job_state_changed(const job_t *job, job_state_t from, job_state_t to)
 {
     logbuf_on_job_state(job, from, to);
+    deps_on_job_state(job, from, to);
 }
