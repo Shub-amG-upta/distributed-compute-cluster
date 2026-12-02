@@ -3,6 +3,7 @@
 Course project: a compute cluster in C over TCP, made of three programs (`scheduler`, `worker`, `client`). The full assignment is in `docs/spec.md`. The team handbook starts at `docs/00-base.md`.
 
 # AI-usage link
+## a-https://claude.ai/share/d4427273-50c9-4b4a-a42b-49191f51a3d2
 ## b-https://claude.ai/share/9a59c654-aad7-4165-bc56-c93f2d81c9dc
 
 ## Build and test
