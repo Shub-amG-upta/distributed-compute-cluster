@@ -17,5 +17,6 @@ char *sb_take(sb_t *sb);          /* returns the malloc'd string (never NULL); s
  * ending in '\n'. The caller frees it. */
 char *render_nodes(void);
 char *render_status(const job_t *job);
+char *render_crons(void);
 
 #endif /* OSN_RENDER_H */

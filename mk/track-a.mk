@@ -97,3 +97,39 @@ a4-client: all
 .PHONY: a5-follow
 a5-follow: all
 	bash tests/e2e/a5_follow.sh
+
+# ---------------------------------------------------------------------------
+# A6 — binary and checkpoint transport (spec §13 transfer, §14 checkpoint transport)
+# src/scheduler/transfer.c is linked into ./scheduler by the root Makefile.
+#   bash tests/e2e/a6_transfer.sh   end-to-end test (fake workers + the real worker cache)
+# ---------------------------------------------------------------------------
+UNIT_TESTS += tests/unit/test_transfer
+
+tests/unit/test_transfer: tests/unit/test_transfer.c tests/unit/check.h src/scheduler/transfer.c \
+                          src/scheduler/transfer.h $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: a6-transfer
+a6-transfer: all
+	bash tests/e2e/a6_transfer.sh
+
+# ---------------------------------------------------------------------------
+# A7 — dependencies, groups and cron (spec §8, §12)
+# deps.c and cron.c are linked into ./scheduler by the root Makefile. Their unit
+# tests run against the stub brain (tests/stubs/sched_stub.c).
+#   bash tests/e2e/a7_deps_cron.sh  end-to-end test
+# ---------------------------------------------------------------------------
+UNIT_TESTS += tests/unit/test_deps tests/unit/test_cron
+
+tests/unit/test_deps: tests/unit/test_deps.c tests/unit/check.h src/scheduler/deps.c src/scheduler/deps.h \
+                      tests/stubs/sched_stub.c src/scheduler/sched_api.h $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+tests/unit/test_cron: tests/unit/test_cron.c tests/unit/check.h src/scheduler/cron.c src/scheduler/cron.h \
+                      src/scheduler/deps.c tests/stubs/sched_stub.c src/scheduler/sched_api.h \
+                      $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: a7-deps-cron
+a7-deps-cron: all
+	bash tests/e2e/a7_deps_cron.sh

@@ -149,8 +149,8 @@ $FC --user lordz \
     "submit hello -cores 0 -ram 64 -time 5 -prio 1" \
     "submit /tmp -cores 1 -ram 64 -time 5 -prio 1" \
     "submit hello -cores 1 -ram 64 -time 5 -prio 1 -every 5 -depends-on 1" \
-    "submit hello -cores 1 -ram 64 -time 5 -prio 1 -depends-on 1" \
-    "submit hello -cores 1 -ram 64 -time 5 -prio 1 -every 5" \
+    "submit hello -cores 1 -ram 64 -time 5 -prio 1 -depends-on 999" \
+    "submit hello -cores 1 -ram 64 -time 5 -prio 1 -depends-on 1,,2" \
     "submit /tmp/a3_readable.bin -cores 1 -ram 64 -time 5 -prio 1" \
     "status 999" "logs 999" "crons" "cancel-cron 1" >/tmp/a3_errors.txt 2>&1
 check "missing binary -> cannot read binary" has /tmp/a3_errors.txt "[Client] Error: cannot read binary '/nonexistent/bin': No such file or directory."
@@ -158,12 +158,13 @@ check "-prio 4 -> error" has /tmp/a3_errors.txt "[Client] Error: -prio must be 1
 check "-cores 0 -> error" has /tmp/a3_errors.txt "[Client] Error: -cores must be at least 1."
 check "directory -> not a regular file" has /tmp/a3_errors.txt "[Client] Error: cannot read binary '/tmp': not a regular file."
 check "-every with -depends-on -> error" has /tmp/a3_errors.txt "[Client] Error: -every cannot be combined with -depends-on."
-check "-depends-on -> not available yet" has /tmp/a3_errors.txt "[Client] Error: -depends-on is not available yet."
-check "-every -> not available yet" has /tmp/a3_errors.txt "[Client] Error: -every is not available yet."
+check "-depends-on unknown job -> error" has /tmp/a3_errors.txt "[Client] Error: unknown job 999."
+check "-depends-on bad list -> error" has /tmp/a3_errors.txt "[Client] Error: bad -depends-on list '1,,2'"
 check "readable regular file -> accepted" has /tmp/a3_errors.txt "[Client] Job ID assigned: 4"
 check "status 999 -> no such job" has /tmp/a3_errors.txt "[Client] Error: no such job 999."
 check "logs 999 -> no such job" bash -c "[ \$(grep -cF '[Client] Error: no such job 999.' /tmp/a3_errors.txt) -eq 2 ]"
-check "crons -> not available yet" has /tmp/a3_errors.txt "[Client] Error: cron is not available yet."
+check "crons with no templates" has /tmp/a3_errors.txt "(no cron templates)"
+check "cancel-cron unknown -> error" has /tmp/a3_errors.txt "[Client] Error: no such cron template 1."
 
 check "scheduler alive after part 1" kill -0 "$SCHED"
 kill "$W1" 2>/dev/null; wait "$W1" 2>/dev/null

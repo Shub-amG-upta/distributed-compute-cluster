@@ -12,6 +12,8 @@
  * every one of them.
  */
 #include "clients.h"
+#include "cron.h"
+#include "deps.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -30,6 +32,7 @@
 #include "render.h"
 #include "sched_api.h"
 #include "server.h"
+#include "sha256.h"
 #include "util.h"
 
 typedef struct {
@@ -182,7 +185,8 @@ static void handle_hello(session_t *s, const uint8_t *p, uint32_t len)
 /*
  * Check a C_SUBMIT and turn it into a job_spec_t. Returns 0, or -1 with a
  * message (without the "[Client] Error: " prefix) in err.
- * A6 adds hashing here; A7 replaces the -depends-on / -every placeholders.
+ * File binaries are hashed here (A6); -depends-on lists are resolved here (A7).
+ * A spec with every_s > 0 is a cron template, registered by the caller.
  */
 static int build_spec_from_submit(const m_submit_t *m, job_spec_t *spec, char *err, size_t errlen)
 {
@@ -220,8 +224,19 @@ static int build_spec_from_submit(const m_submit_t *m, job_spec_t *spec, char *e
             return -1;
         }
     }
-    if (m->depends[0] != '\0') { snprintf(err, errlen, "-depends-on is not available yet."); return -1; }
-    if (m->every_s > 0)        { snprintf(err, errlen, "-every is not available yet."); return -1; }
+    /* Content addressing (spec §13): the SHA-256 of the bytes, not the file name,
+     * identifies a program. Same bytes -> same hash -> a worker that has it can
+     * reuse its cached copy; one changed byte -> a different hash -> a new
+     * transfer. Hashing is O(file size) ONCE per submit (not per transfer); it is
+     * the only blocking file read inside the event loop, and it is bounded
+     * (about 100 ms for 30 MB). transfer.c re-hashes while sending to notice a
+     * file that was modified after submit. */
+    char hash[HASH_HEX_LEN + 1] = "";
+    uint64_t bin_size = 0;
+    if (strchr(m->path, '/') && sha256_file(m->path, hash, &bin_size) < 0) {
+        snprintf(err, errlen, "cannot read binary '%s': %s.", m->path, strerror(errno));
+        return -1;
+    }
 
     memset(spec, 0, sizeof *spec);
     strlcpy_osn(spec->path, m->path, sizeof spec->path);
@@ -232,9 +247,14 @@ static int build_spec_from_submit(const m_submit_t *m, job_spec_t *spec, char *e
     spec->gpus = m->gpus;
     spec->preemptible = m->preemptible != 0;
     spec->group = m->group;
-    spec->every_s = 0;
+    spec->every_s = m->every_s;
     spec->ndeps = 0;
-    /* hash / bin_size stay empty until A6; cron_id / cron_run are 0 (not a cron copy) */
+    /* "1,2,g3" -> job ids. Groups are expanded NOW (spec §8: resolved at submit). */
+    if (m->depends[0] != '\0' && deps_resolve(m->depends, spec, err, errlen) < 0)
+        return -1;
+    strlcpy_osn(spec->hash, hash, sizeof spec->hash);   /* "" for bare commands */
+    spec->bin_size = bin_size;
+    /* cron_id / cron_run stay 0: not a cron copy */
     return 0;
 }
 
@@ -247,13 +267,44 @@ static void handle_submit(session_t *s, const m_submit_t *m)
         return;
     }
     uint32_t id = 0;
+    char text[1024];
+    if (spec.every_s > 0) {
+        /* A cron template (spec §12): reply first, then inject the first copy,
+         * so the client sees the template id before the "injected" event. */
+        if (cron_register(&spec, s->username, &id, err, sizeof err) < 0) {
+            reply_err(s->conn_id, MSG_C_SUBMIT, "%s", err);
+            return;
+        }
+        snprintf(text, sizeof text,
+                 "[Client] Cron template registered. Template ID: %u (every %us; first run now).\n",
+                 id, spec.every_s);
+        reply(s->conn_id, MSG_C_SUBMIT, REPLY_OK, id, text);
+        cron_inject_now(id);
+        return;
+    }
+
     err[0] = '\0';
     submit_status_t rc = sched_submit(&spec, s->username, &id, err, sizeof err);
-    char text[256];
     switch (rc) {
     case SUBMIT_OK:
-        snprintf(text, sizeof text, "[Client] Job submitted.\n[Client] Job ID assigned: %u\n", id);
-        reply(s->conn_id, MSG_C_SUBMIT, REPLY_OK, id, text);
+        if (spec.ndeps > 0) {
+            /* "(WAITING on Job 1)" or "(WAITING on Jobs 1, 4, 5)" */
+            sb_t sb;
+            sb_init(&sb);
+            sb_printf(&sb, "[Client] Job submitted (WAITING on Job%s ", spec.ndeps > 1 ? "s" : "");
+            for (int i = 0; i < spec.ndeps; i++)
+                sb_printf(&sb, "%s%u", i ? ", " : "", spec.deps[i]);
+            sb_printf(&sb, ").\n[Client] Job ID assigned: %u\n", id);
+            char *t = sb_take(&sb);
+            reply(s->conn_id, MSG_C_SUBMIT, REPLY_OK, id, t);
+            free(t);
+        } else {
+            snprintf(text, sizeof text, "[Client] Job submitted.\n[Client] Job ID assigned: %u\n", id);
+            reply(s->conn_id, MSG_C_SUBMIT, REPLY_OK, id, text);
+        }
+        deps_note_job(sched_job(id));     /* group membership + reverse dependency edges */
+        deps_after_submit(id);            /* a dependency may already be finished */
+        deps_drain();
         break;
     case SUBMIT_QUEUE_FULL:
         /* Spec §4A: never block the client; refuse clearly instead. */
@@ -409,8 +460,18 @@ void clients_on_frame(int conn_id, uint16_t type, const uint8_t *p, uint32_t len
     case MSG_C_LOGS_STOP:              /* Ctrl+C in the client: S_LOG_END with an empty footer */
         logbuf_unsubscribe(conn_id, m.ref.job_id, "");
         break;
-    case MSG_C_CRONS:
-    case MSG_C_CANCEL_CRON: reply_err(conn_id, type, "cron is not available yet."); break;
+    case MSG_C_CRONS: {
+        char *t = render_crons();
+        reply(conn_id, type, REPLY_OK, 0, t);
+        free(t);
+        break;
+    }
+    case MSG_C_CANCEL_CRON: {
+        char msg[256];
+        int rc = cron_cancel(m.cron.template_id, msg, sizeof msg);
+        reply(conn_id, type, rc == 0 ? REPLY_OK : REPLY_ERR, m.cron.template_id, msg);
+        break;
+    }
     }
 }
 

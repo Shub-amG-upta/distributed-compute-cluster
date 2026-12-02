@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cron.h"
+#include "deps.h"
 #include "names.h"
 #include "sched_api.h"
 #include "util.h"
@@ -167,8 +169,11 @@ static void render_running(sb_t *sb, const job_t *j)
 static void render_terminal(sb_t *sb, const job_t *j)
 {
     sb_printf(sb, "Job %u [%s]\n", j->id, job_state_name(j->state));
+    const char *dep_reason = deps_cancel_reason(j->id);
     if (j->diagnosis[0])
         sb_printf(sb, "  - Diagnosis: %s\n", j->diagnosis);
+    else if (dep_reason)
+        sb_printf(sb, "  - Diagnosis: %s\n", dep_reason);
     sb_printf(sb, "  - Peak RAM: %lluMB / %uMB Limit\n", kb_to_mb(j->tel.peak_rss_kb), j->spec.ram_mb);
     sb_printf(sb, "  - CPU Time: %.1fs\n", (double)j->tel.cpu_ms / 1000.0);
     line_checkpoint(sb, j);
@@ -190,5 +195,30 @@ char *render_status(const job_t *j)
         render_terminal(&sb, j);
     else
         render_not_running(&sb, j);
+    return sb_take(&sb);
+}
+
+/* ------------------------------------------------------------ crons */
+
+/*
+ * ID  Every  Runs  User        State      Command
+ * 1   30s    4     lordz       ACTIVE     hello (cores 1, ram 64MB, time 5s, prio 2)
+ */
+char *render_crons(void)
+{
+    sb_t sb;
+    sb_init(&sb);
+    sb_printf(&sb, "%-4s%-7s%-6s%-12s%-11s%s\n", "ID", "Every", "Runs", "User", "State", "Command");
+    int n = cron_count();
+    for (int i = 0; i < n; i++) {
+        const cron_t *c = cron_at(i);
+        char every[16];
+        snprintf(every, sizeof every, "%us", c->every_s);
+        sb_printf(&sb, "%-4u%-7s%-6u%-12s%-11s%s (cores %u, ram %uMB, time %us, prio %u)\n",
+                  c->id, every, c->runs, c->user, c->cancelled ? "CANCELLED" : "ACTIVE",
+                  c->spec.path, c->spec.cores, c->spec.ram_mb, c->spec.time_s, c->spec.prio);
+    }
+    if (n == 0)
+        sb_printf(&sb, "(no cron templates)\n");
     return sb_take(&sb);
 }
