@@ -18,6 +18,9 @@
  * - A scheduling pass (sched_tick) is pure in-memory work. Because it never
  *   waits on I/O, a `status` or `nodes` request is answered in the same loop
  *   iteration in which its bytes are read: it can never be stuck behind a pass.
+ * - Binaries are streamed by transfer.c in 64 KB chunks, only while the worker's
+ *   output buffer is below 256 KB, so even a 30 MB transfer costs each loop
+ *   iteration just a few chunks.
  */
 #include "server.h"
 
@@ -41,6 +44,7 @@
 #include "net.h"
 #include "protocol.h"
 #include "sched_api.h"
+#include "transfer.h"
 #include "util.h"
 
 /* ------------------------------------------------------------------ table */
@@ -102,6 +106,7 @@ static void close_slot(slot_t *s, bool notify, const char *why)
     s->dead = true;                     /* first, so callbacks cannot close it twice */
     if (s->role == ROLE_WORKER && s->wid >= 0) {
         log_line("Worker %d connection closed (%s).", (int)s->wid, why);
+        xfer_drop_worker(s->wid);       /* abandon queued items / a half-sent binary */
         if (notify)
             sched_worker_conn_closed(s->wid);
     } else if (s->role == ROLE_CLIENT) {
@@ -191,23 +196,26 @@ void server_protocol_error(int conn_id, const char *why)
 
 void out_start_job(int32_t wid, const job_t *job, bool worker_has_binary)
 {
-    int cid = server_worker_conn(wid);
-    if (cid < 0) {
+    if (server_worker_conn(wid) < 0) {
         log_line("Job %u: Worker %d has no open connection; start not sent", job->id, (int)wid);
         return;
     }
 
     /* Order (spec "Order of Scheduling Decisions — after a worker is chosen"):
-     * checkpoint, then binary, then START_JOB. One TCP connection keeps this order. */
+     * checkpoint, then binary, then START_JOB, all through the worker's FIFO
+     * queue so a long transfer can never be overtaken. */
     if (job->ckpt_len > 0) {
         m_ckpt_put_t ck = { .job_id = job->id, .seq = job->ckpt_seq,
                             .data = job->ckpt, .len = job->ckpt_len };
-        server_send(cid, MSG_S_CKPT_PUT, &ck);
+        xfer_enqueue_msg(wid, MSG_S_CKPT_PUT, &ck);
     }
 
     if (!job->is_bare && !worker_has_binary)
-        log_line("Job %u: binary transfer not implemented until A6; worker will report a cache miss",
-                 job->id);
+        xfer_enqueue_file(wid, job->id, job->spec.path, job->spec.path, job->hash, job->name,
+                          job->bin_size);
+    else if (!job->is_bare)
+        log_line("Job %u: %s already cached (sha256 %.8s...) on Worker %d, not sending",
+                 job->id, job->spec.path, job->hash, (int)wid);
 
     m_start_job_t st;
     memset(&st, 0, sizeof st);
@@ -220,18 +228,22 @@ void out_start_job(int32_t wid, const job_t *job, bool worker_has_binary)
     st.time_s  = job->spec.time_s;
     st.gpus    = job->spec.gpus;
     st.has_ckpt = job->ckpt_len > 0 ? 1 : 0;
-    server_send(cid, MSG_S_START_JOB, &st);
+    xfer_enqueue_msg(wid, MSG_S_START_JOB, &st);
+    xfer_pump(wid);                     /* start sending now; the loop continues it */
 }
 
 void out_kill_job(int32_t wid, uint32_t job_id, kill_reason_t why)
 {
-    int cid = server_worker_conn(wid);
-    if (cid < 0) {
+    if (server_worker_conn(wid) < 0) {
         log_line("Job %u: Worker %d has no open connection; kill not sent", job_id, (int)wid);
         return;
     }
+    /* Through the same queue as START_JOB, so a kill can never overtake the
+     * start it refers to. The price: a kill may wait behind a binary transfer
+     * that is still streaming to that worker. */
     m_kill_job_t k = { .job_id = job_id, .reason = (uint8_t)why };
-    server_send(cid, MSG_S_KILL_JOB, &k);
+    xfer_enqueue_msg(wid, MSG_S_KILL_JOB, &k);
+    xfer_pump(wid);
 }
 
 void out_disconnect_worker(int32_t wid)
@@ -622,8 +634,9 @@ int server_run(uint16_t tcp_port, uint16_t disc_port)
             /* Ask for POLLOUT only while output is queued: an idle socket is
              * almost always writable, so asking every time would make poll()
              * return immediately forever (a busy loop). */
-            if (conn_pending(&s->c) > 0)
-                ev |= POLLOUT;
+            if (conn_pending(&s->c) > 0 ||
+                (s->role == ROLE_WORKER && s->wid >= 0 && xfer_pending(s->wid)))
+                ev |= POLLOUT;          /* ... or while a binary still has to stream out */
             g_pfd[n] = (struct pollfd){ .fd = s->c.fd, .events = ev };
             g_pfd_slot[n] = i;
             g_pfd_id[n] = s->id;
@@ -687,8 +700,10 @@ int server_run(uint16_t tcp_port, uint16_t disc_port)
                 next_tick = now + TICK_MS;
         }
 
-        /* 7. Push out what this iteration queued (replies, events, START_JOBs)
-         * without waiting for another poll() round: cheap and keeps latency low. */
+        /* 7. Move queued transfer items into workers' output buffers (bounded by
+         * the low-water mark), then push out what this iteration queued (replies,
+         * events, chunks) without waiting for another poll() round. */
+        xfer_pump_all();
         for (int i = 0; i < SERVER_MAX_CONNS; i++) {
             slot_t *s = &g_slots[i];
             if (!s->used || s->dead)

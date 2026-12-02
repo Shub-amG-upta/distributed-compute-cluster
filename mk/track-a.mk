@@ -97,3 +97,18 @@ a4-client: all
 .PHONY: a5-follow
 a5-follow: all
 	bash tests/e2e/a5_follow.sh
+
+# ---------------------------------------------------------------------------
+# A6 — binary and checkpoint transport (spec §13 transfer, §14 checkpoint transport)
+# src/scheduler/transfer.c is linked into ./scheduler by the root Makefile.
+#   bash tests/e2e/a6_transfer.sh   end-to-end test (fake workers + the real worker cache)
+# ---------------------------------------------------------------------------
+UNIT_TESTS += tests/unit/test_transfer
+
+tests/unit/test_transfer: tests/unit/test_transfer.c tests/unit/check.h src/scheduler/transfer.c \
+                          src/scheduler/transfer.h $(A1_COMMON_SRC) $(A1_COMMON_HDR)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: a6-transfer
+a6-transfer: all
+	bash tests/e2e/a6_transfer.sh

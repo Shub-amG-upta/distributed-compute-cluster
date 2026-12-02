@@ -30,6 +30,7 @@
 #include "render.h"
 #include "sched_api.h"
 #include "server.h"
+#include "sha256.h"
 #include "util.h"
 
 typedef struct {
@@ -182,7 +183,8 @@ static void handle_hello(session_t *s, const uint8_t *p, uint32_t len)
 /*
  * Check a C_SUBMIT and turn it into a job_spec_t. Returns 0, or -1 with a
  * message (without the "[Client] Error: " prefix) in err.
- * A6 adds hashing here; A7 replaces the -depends-on / -every placeholders.
+ * File binaries are hashed here (A6); A7 replaces the -depends-on / -every
+ * placeholders.
  */
 static int build_spec_from_submit(const m_submit_t *m, job_spec_t *spec, char *err, size_t errlen)
 {
@@ -220,6 +222,19 @@ static int build_spec_from_submit(const m_submit_t *m, job_spec_t *spec, char *e
             return -1;
         }
     }
+    /* Content addressing (spec §13): the SHA-256 of the bytes, not the file name,
+     * identifies a program. Same bytes -> same hash -> a worker that has it can
+     * reuse its cached copy; one changed byte -> a different hash -> a new
+     * transfer. Hashing is O(file size) ONCE per submit (not per transfer); it is
+     * the only blocking file read inside the event loop, and it is bounded
+     * (about 100 ms for 30 MB). transfer.c re-hashes while sending to notice a
+     * file that was modified after submit. */
+    char hash[HASH_HEX_LEN + 1] = "";
+    uint64_t bin_size = 0;
+    if (strchr(m->path, '/') && sha256_file(m->path, hash, &bin_size) < 0) {
+        snprintf(err, errlen, "cannot read binary '%s': %s.", m->path, strerror(errno));
+        return -1;
+    }
     if (m->depends[0] != '\0') { snprintf(err, errlen, "-depends-on is not available yet."); return -1; }
     if (m->every_s > 0)        { snprintf(err, errlen, "-every is not available yet."); return -1; }
 
@@ -234,7 +249,9 @@ static int build_spec_from_submit(const m_submit_t *m, job_spec_t *spec, char *e
     spec->group = m->group;
     spec->every_s = 0;
     spec->ndeps = 0;
-    /* hash / bin_size stay empty until A6; cron_id / cron_run are 0 (not a cron copy) */
+    strlcpy_osn(spec->hash, hash, sizeof spec->hash);   /* "" for bare commands */
+    spec->bin_size = bin_size;
+    /* cron_id / cron_run stay 0: not a cron copy */
     return 0;
 }
 

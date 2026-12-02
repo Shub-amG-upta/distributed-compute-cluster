@@ -14,7 +14,9 @@ Options:
   --fail-jobs         every job ends FAILED with exit code 1
   --output-bytes N    each job prints N bytes of numbered lines (default: one hello line)
   --job-seconds S     how long each job "runs" (default 1)
-  --slow-read         read the socket in 4 KiB pieces with 50 ms pauses (backpressure tests)
+  --slow-read         read the socket in small pieces with 50 ms pauses (backpressure tests)
+  --read-chunk N      bytes per read with --slow-read (default 4096)
+  --checkpoint        send a W_CHECKPOINT ("state <job>") right after each job starts
 
 Every received frame is printed as "<- TYPE ..." so tests can check frame order.
 Stdlib only.
@@ -110,6 +112,8 @@ class FakeWorker:
         self.jobs[jid] = {"start": now, "end": now + self.a.job_seconds, "out": out, "sent": 0,
                           "piece": piece, "next_out": now}
         self.send(ow.MSG_W_JOB_STARTED, {"job_id": jid, "pid": 40000 + jid})
+        if self.a.checkpoint:
+            self.send(ow.MSG_W_CHECKPOINT, {"job_id": jid, "data": b"state %d\n" % jid})
         log("job %d started (%s, attempt %d, %d bytes of output over %.1f s)"
             % (jid, m["cmd"], m["attempt"], len(out), self.a.job_seconds))
 
@@ -226,7 +230,7 @@ class FakeWorker:
         while True:
             r, _, _ = select.select([self.sock], [], [], self.next_deadline())
             if r:
-                data = self.sock.recv(4096 if self.a.slow_read else 1 << 20)
+                data = self.sock.recv(self.a.read_chunk if self.a.slow_read else 1 << 20)
                 if not data:
                     log("scheduler closed the connection")
                     return
@@ -250,6 +254,8 @@ def main():
     p.add_argument("--output-bytes", type=int, default=None)
     p.add_argument("--job-seconds", type=float, default=1.0)
     p.add_argument("--slow-read", action="store_true")
+    p.add_argument("--read-chunk", type=int, default=4096)
+    p.add_argument("--checkpoint", action="store_true")
     w = FakeWorker(p.parse_args())
     try:
         w.connect()
