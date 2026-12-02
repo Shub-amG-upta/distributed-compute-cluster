@@ -251,11 +251,18 @@ static void child(const spawn_req_t *r, const char *dir, int wfd, int rm_err)
     if (mkdir("checkpoint", 0755) < 0)
         child_fail(wfd, ST_CKPTDIR, errno);
     if (r->ckpt != NULL) {
-        /* C7: a checkpoint from an earlier attempt, placed before the job starts. */
-        int cf = open("checkpoint/state", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        /* C7: a checkpoint from an earlier attempt, placed before the job starts.
+         * Before the chown below, while we are still root: the job (as nobody)
+         * must own it to read it and to replace it with its own saves. */
+        /* Written to state.tmp and rename()d, like the jobs do: the worker's
+         * 500 ms poll (ckpt.c) may look at checkpoint/state at any moment and must
+         * never read a half-written file. */
+        int cf = open("checkpoint/state.tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
         if (cf < 0 || write_all(cf, r->ckpt, r->ckpt_len) < 0)
             child_fail(wfd, ST_CKPTWRITE, errno);
         close(cf);
+        if (rename("checkpoint/state.tmp", "checkpoint/state") < 0)
+            child_fail(wfd, ST_CKPTWRITE, errno);
     }
     if (r->as_root) {
         /* Spec: "chown() the whole directory to the nobody user so the job process

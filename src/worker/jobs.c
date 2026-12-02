@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/time.h>
@@ -61,6 +62,9 @@ static void launch(wjob_t *w, const char *src_path)
     r.ckpt = w->pending_ckpt;               /* NULL until C7 */
     r.ckpt_len = w->pending_ckpt_len;
 
+    if (w->pending_ckpt != NULL)
+        log_line("Job %u: placed checkpoint (%u bytes) before start", w->job_id, w->pending_ckpt_len);
+
     int errfd = -1;
     pid_t pid = sandbox_spawn(&r, &errfd);
     if (pid < 0) {
@@ -108,14 +112,31 @@ static void start_or_wait_for_binary(wjob_t *w)
     log_line("Cache: missing %.8s..., asking scheduler", w->req.hash);
 }
 
+/* §7.6: S_CKPT_PUT arrives just before S_START_JOB. Move it into the job, so the
+ * sandbox writes it to checkpoint/state before exec. */
+static void take_checkpoint(wjob_t *w)
+{
+    uint8_t *data;
+    uint32_t len;
+    if (ckpt_take(w->job_id, &data, &len)) {
+        free(w->pending_ckpt);
+        w->pending_ckpt = data;          /* freed by wjob_free */
+        w->pending_ckpt_len = len;
+    } else if (w->req.has_ckpt && w->pending_ckpt == NULL) {
+        log_line("Job %u: start says it has a checkpoint, but none arrived; starting fresh", w->job_id);
+    }
+}
+
 void jobs_on_start(const m_start_job_t *s)
 {
     wjob_t *w = wjob_find(s->job_id);
     if (w != NULL) {
         if (w->phase == WJ_PENDING_BIN) {
             /* The repeat S_START_JOB after a cache miss (§7.6): the binary should
-             * have arrived just before it. Try again with the new request. */
+             * have arrived just before it. Try again with the new request (and a
+             * newer checkpoint, if the scheduler sent one). */
             w->req = *s;
+            take_checkpoint(w);
             start_or_wait_for_binary(w);
             return;
         }
@@ -143,6 +164,7 @@ void jobs_on_start(const m_start_job_t *s)
     }
     w->req = *s;
     sandbox_job_dir(s->job_id, w->dir, sizeof w->dir);
+    take_checkpoint(w);
     start_or_wait_for_binary(w);
 }
 

@@ -145,6 +145,7 @@ static void check_rss(wjob_t *w)
 void monitor_tick(int64_t now)
 {
     monitor_enforce_deadlines(now);
+    ckpt_expire(now);                          /* placed checkpoints whose START never came */
     int it = 0;
     wjob_t *w;
     while ((w = wjob_next(&it)) != NULL) {
