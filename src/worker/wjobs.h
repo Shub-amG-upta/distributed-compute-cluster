@@ -39,6 +39,7 @@ typedef struct {
     bool          ck_have;             /* C7: last checkpoint tuple seen */
     uint64_t      ck_ino, ck_size;
     int64_t       ck_mtime_ns;
+    bool          ck_too_big;          /* C7: "too large" already logged for this version */
     char          cache_path[OSN_PATH_MAX]; /* C6: cached binary used by this job ("" if bare) */
     bool          started_on_arrival;  /* C6: started by S_BIN_END after a cache miss; the
                                           scheduler's repeat S_START_JOB is then expected */

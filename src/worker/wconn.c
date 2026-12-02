@@ -15,6 +15,7 @@
 
 #include "wconn.h"
 #include "cache.h"
+#include "ckpt.h"
 #include "discovery.h"
 #include "jobs.h"
 #include "log.h"
@@ -235,6 +236,7 @@ void wconn_on_disconnect(void)
      * die here, and we do NOT report them (decision 7). */
     jobs_kill_all_silently();
     cache_abort_transfer();             /* a half-received binary is useless now */
+    ckpt_clear_pending();               /* and so are checkpoints for jobs we never started */
     wconn_close();
     log_set_worker_id(-1);              /* back to "[WORKER]" until a new id */
 }

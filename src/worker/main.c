@@ -28,6 +28,7 @@
 #endif
 
 #include "cache.h"
+#include "ckpt.h"
 #include "drain.h"
 #include "jobs.h"
 #include "log.h"
@@ -408,7 +409,7 @@ static int dispatch(uint16_t type, const uint8_t *p, uint32_t len)
         m_ckpt_put_t m;
         if (msg_decode(type, p, len, &m) < 0)
             break;
-        log_line("received S_CKPT_PUT for Job %u (%u bytes) (handled in C7)", m.job_id, m.len);
+        ckpt_on_put(&m);
         return 0;
     }
     case MSG_S_REGISTER_ACK:
@@ -668,6 +669,7 @@ int main(int argc, char **argv)
 
     /* The cache talks to the scheduler through wconn and wakes waiting jobs. */
     cache_init(wconn_send, jobs_on_binary_stored);
+    ckpt_init(wconn_send);
     const char *cd = cache_dir();
     if (cd == NULL)
         log_line("WARNING: cannot use the cache directory: %s", strerror(errno));
